@@ -100,7 +100,7 @@ class HudRenderer(Widget):
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
     # Tesla's cluster-speed field can remain non-zero but stale after a speed
     # transition. Do not permanently latch the HUD onto it: carState.vEgo is
-    # the live speed used by longitudinal control and matched 0.11.1 behaviour.
+    # the live speed used by longitudinal control and matched 0.11.1 behavior.
     is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
     v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
