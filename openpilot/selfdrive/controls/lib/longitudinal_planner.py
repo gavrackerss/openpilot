@@ -182,15 +182,21 @@ class LongitudinalPlanner:
     # Restore the 0.11.1 XNOR planner behavior that the 0.11.2 migration dropped.
     self._xnor_dec = XnorDynamicExperimentalControl(CP)
     self._xnor_dec_diag_frames = 0
-    # LS2 parity sessions deliberately bypass XNOR DEC/release shaping so the
-    # large-model output is evaluated through the normal 0.11.2 candidates.
-    # Marker state is session-latched by manager/modeld, so read it once here.
+    # Qualified Jetlink authority sessions deliberately bypass XNOR
+    # DEC/release shaping so the remote model is evaluated through the normal
+    # 0.11.2 longitudinal candidates. Read each marker-gated session once.
     try:
       from openpilot.jetlink_authority import enabled as _ls2_authority_enabled
       self._xnor_ls2_session = bool(_ls2_authority_enabled())
     except Exception:
       self._xnor_ls2_session = False
+    try:
+      from openpilot.jetlink_v2_authority import enabled as _v2_authority_enabled
+      self._xnor_v2_session = bool(_v2_authority_enabled())
+    except Exception:
+      self._xnor_v2_session = False
     self._xnor_ls2_diag_frames = 0
+    self._xnor_v2_diag_frames = 0
     self._xnor_release_prev_e2e_stop = False
     self._xnor_release_stop_frames = 0
     self._xnor_release_boost_frames = 0
@@ -294,14 +300,16 @@ class LongitudinalPlanner:
 
     experimental_mode = bool(sm['selfdriveState'].experimentalMode)
     ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)
-    dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not ls2_parity_active)
+    v2_authority_active = bool(self._xnor_v2_session and sm['modelV2'].big)
+    jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)
+    dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active)
     if dec_active:
       dec_mode = self._xnor_dec.update(sm, self.fcw, output_should_stop_e2e)
     else:
       dec_mode = "blended" if experimental_mode else "acc"
-      if ls2_parity_active:
+      if jetlink_parity_active:
         self._xnor_dec.mode = "blended"
-        self._xnor_dec.reason = "ls2_parity_bypass"
+        self._xnor_dec.reason = "v2_authority_bypass" if v2_authority_active else "ls2_parity_bypass"
         self._xnor_release_boost_frames = 0
 
     self.a_cruise = get_cruise_accel(experimental_mode, v_cruise, v_ego,
@@ -313,7 +321,7 @@ class LongitudinalPlanner:
     # recovery. In blended mode (or when DEC is disabled), E2E participates.
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
-    if experimental_mode and (ls2_parity_active or not self._xnor_dec.enabled() or dec_mode == "blended"):
+    if experimental_mode and (jetlink_parity_active or not self._xnor_dec.enabled() or dec_mode == "blended"):
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
@@ -322,9 +330,9 @@ class LongitudinalPlanner:
     # V232 release assist from 0.11.1, bounded by BOTH 0.11.2 base candidates.
     model_x, model_v, _ = self.parse_model(sm['modelV2'])
     model_3s_v = float(np.interp(3.0, T_IDXS_MPC, model_v))
-    if ls2_parity_active:
-      # Do not let V232 state accumulate behind the LS2 bypass and then fire
-      # on the first small-model fallback frame.
+    if jetlink_parity_active:
+      # Do not let V232 state accumulate behind a remote-model bypass and then
+      # fire on the first small-model fallback frame.
       prev_e2e_stop = False
       stop_dwell_frames = 0
       release_edge = False
@@ -350,7 +358,7 @@ class LongitudinalPlanner:
                                              float(v_ego) + float(_RELEASE_MIN_MODEL_GAIN_MS)))
     release_room = bool(float(v_cruise) >= float(v_ego) + float(_RELEASE_MIN_CRUISE_MARGIN_MS))
 
-    if (release_edge and experimental_mode and self._xnor_dec.enabled() and not ls2_parity_active
+    if (release_edge and experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active
         and float(v_ego) <= float(_RELEASE_MAX_EGO_MS)
         and not lead_present and not bool(self.fcw)
         and not brake_pressed and not gas_pressed and not force_slow_decel
@@ -398,6 +406,15 @@ class LongitudinalPlanner:
       if self._xnor_ls2_diag_frames % 20 == 0:
         cloudlog.info(
           "[XNOR_LS2_PARITY] dec=bypassed release=bypassed "
+          + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
+          + f"cruise_a={float(self.a_cruise):.3f} final_a={float(self.output_a_target):.3f}"
+        )
+
+    if v2_authority_active:
+      self._xnor_v2_diag_frames += 1
+      if self._xnor_v2_diag_frames % 20 == 0:
+        cloudlog.info(
+          "[XNOR_V2_AUTHORITY] dec=bypassed release=bypassed "
           + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
           + f"cruise_a={float(self.a_cruise):.3f} final_a={float(self.output_a_target):.3f}"
         )
