@@ -145,13 +145,21 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("if jetlink_remote_requested(started):", manager)
     self.assertIn("return jetlink_remote_requested(started) or not is_tinygrad_model", manager)
 
-  def test_v2_bypasses_xnor_dec_and_release_shaping_only_while_remote_big(self):
+  def test_v2_uses_dec_and_stop_release_while_ls2_keeps_parity_bypass(self):
     planner = (ROOT / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
     self.assertIn("self._xnor_v2_session", planner)
     self.assertIn("v2_authority_active = bool(self._xnor_v2_session and sm['modelV2'].big)", planner)
-    self.assertIn("jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)", planner)
-    self.assertIn("and not jetlink_parity_active", planner)
-    self.assertIn("[XNOR_V2_AUTHORITY] dec=bypassed release=bypassed", planner)
+    self.assertIn("jetlink_parity_active = bool(ls2_parity_active)", planner)
+    self.assertIn("dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active)", planner)
+    self.assertIn("release_edge and experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active", planner)
+    self.assertIn("[XNOR_V232_RELEASE]", planner)
+    self.assertIn("[XNOR_V2_AUTHORITY] dec={self._xnor_dec.mode} release={self._xnor_release_boost_frames}", planner)
+    self.assertNotIn("[XNOR_V2_AUTHORITY] dec=bypassed release=bypassed", planner)
+
+  def test_tesla_hud_uses_live_vego_instead_of_latching_stale_cluster_speed(self):
+    hud = (ROOT / "openpilot/selfdrive/ui/onroad/hud_renderer.py").read_text()
+    self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', hud)
+    self.assertIn("v_ego = car_state.vEgo if is_tesla else", hud)
 
   def test_live_source_never_creates_authority_markers(self):
     paths = [

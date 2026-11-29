@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Cinque Terre V2 authority candidate for the XNOR Pixel Jetlink path.
 
 This module is deliberately separate from the legacy LS2 authority contract.
