@@ -296,22 +296,36 @@ def main(demo=False):
   if model is None:
     model = small_model
 
-  # Final 0.11.1 XNOR Jetlink/LS2 parity. This path is marker-gated inside
-  # jetlink_authority and only wraps the resident stock QCOM model. Chestnut
-  # and the separate SunnyPilot modeld_v2 process are never touched.
+  # XNOR Jetlink authority selector. LS2 and CTM V2 remain separate model
+  # contracts but share Zoompilot's joining/fallback machinery. Both require
+  # their own manual arm + qualification markers. A conflicting dual arm fails
+  # closed to the resident stock model.
   jetlink_modeld = False
   jetlink_authority = None
   if not USBGPU:
     try:
-      from openpilot import jetlink_authority as _jetlink_authority
-      joined = _jetlink_authority.attach(model, vipc_client_main.width, vipc_client_main.height, runner="stock")
-      jetlink_modeld = joined is not model
-      model = joined
-      jetlink_authority = _jetlink_authority
-      if jetlink_modeld:
-        cloudlog.warning("XNOR LS2 Jetlink joiner armed; local stock model remains resident fallback")
+      from openpilot import jetlink_authority as _ls2_authority
+      from openpilot import jetlink_v2_authority as _v2_authority
+
+      ls2_enabled = bool(_ls2_authority.enabled())
+      v2_enabled = bool(_v2_authority.enabled())
+      if ls2_enabled and v2_enabled:
+        cloudlog.error("XNOR Jetlink authority conflict: LS2 and CTM V2 are both armed; retaining local stock model")
+      else:
+        selected_authority = _v2_authority if v2_enabled else (_ls2_authority if ls2_enabled else None)
+        if selected_authority is not None:
+          joined = selected_authority.attach(model, vipc_client_main.width, vipc_client_main.height, runner="stock")
+          jetlink_modeld = joined is not model
+          model = joined
+          jetlink_authority = selected_authority
+          if jetlink_modeld:
+            authority_name = "CTM V2" if selected_authority is _v2_authority else "LS2"
+            cloudlog.warning(
+              "XNOR %s Jetlink joiner armed; local stock model remains resident fallback",
+              authority_name,
+            )
     except Exception:
-      cloudlog.exception("XNOR LS2 Jetlink attach failed; retaining local stock model")
+      cloudlog.exception("XNOR Jetlink attach failed; retaining local stock model")
 
   params.put_bool("UsbGpuLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
@@ -456,18 +470,18 @@ def main(demo=False):
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
 
-      remote_ls2 = bool(jetlink_modeld and jetlink_authority is not None and jetlink_authority.remote_active(model))
+      remote_jetlink = bool(jetlink_modeld and jetlink_authority is not None and jetlink_authority.remote_active(model))
       # Zoompilot/Clarity model-face contract: after run(), action semantics
-      # follow whichever model produced this output. The remote Jetlink state
-      # exposes stock modeld's get_action_from_model; the resident local model
-      # falls back to this module's function.
+      # follow whichever model produced this output. The active remote state
+      # carries its model face; the resident local model falls back to this
+      # module's stock action function.
       action_fn = getattr(model, "get_action_from_model", get_action_from_model)
       action = action_fn(model_output, prev_action, lat_action_t, long_action_t, v_ego)
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
-      modelv2_send.modelV2.big = bool((USBGPU and getattr(model, "usbgpu", False)) or remote_ls2)
+      modelv2_send.modelV2.big = bool((USBGPU and getattr(model, "usbgpu", False)) or remote_jetlink)
 
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
