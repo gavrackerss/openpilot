@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Native Jetlink authority adapter for exact Cinque Terre V2.
 
 Camera preprocessing remains on the comma and reuses this checkout's compiled
@@ -119,8 +118,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     )
 
   cloudlog.warning(
-    "xnor-jetlink-v2: exact CTM V2 authority candidate staged with %.0f ms hold budget; "
-    "resident stock model retained as fallback",
+    "xnor-jetlink-v2: exact CTM V2 authority candidate staged with %.0f ms hold budget; resident stock model retained as fallback",
     V2_HOLD_FRAME_S * 1e3,
   )
   return JoiningModelState(
