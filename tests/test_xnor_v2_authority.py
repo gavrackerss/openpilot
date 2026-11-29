@@ -85,6 +85,17 @@ class V2AuthorityContract(unittest.TestCase):
     finally:
       v2.ARM, v2.QUALIFIED, v2.PARKED_TEST = old
 
+  def test_native_warp_preserves_jetlink_start_wait_overlap(self):
+    native = (ROOT / "openpilot/jetlink_native_authority.py").read_text()
+    start_at = native.index("  def start(self, frame: int, big_frame: int, tfm, big_tfm) -> None:")
+    wait_at = native.index("  def wait(self) -> None:", start_at)
+    start_block = native[start_at:wait_at]
+    wait_block = native[wait_at:native.index("\ndef attach_native", wait_at)]
+    self.assertIn("self._start_tensors(", start_block)
+    self.assertNotIn(".numpy()", start_block)
+    self.assertIn("value = warped.numpy()", wait_block)
+    self.assertIn("self._pending_warp", native)
+
   def test_native_path_reuses_clarity_face_and_exact_v2_engine(self):
     native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
     self.assertIn("ModelConstants as V2ModelConstants", native)
