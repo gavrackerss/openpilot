@@ -137,7 +137,10 @@ class JetlinkModelState:
 
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, client, spec, warp, *, face, log, event):
+  def __init__(self, client, spec, warp, *, face, log, event, hold_frame: float = HOLD_FRAME):
+    if not 0.0 < hold_frame < SLOW_FRAME:
+      raise ValueError(f"Jetlink hold frame must be between 0 and {SLOW_FRAME:.3f} s")
+    self.hold_frame = float(hold_frame)
     self._log = log
     # (name, **fields): a structured log line, cloudlog.event on a comma
     self._event = event
@@ -324,13 +327,12 @@ class JetlinkModelState:
 
   @property
   def _can_hold(self) -> bool:
-    """Is there an output to publish again instead of waiting (HOLD_FRAME)?"""
-    return bool(HOLD_FRAME) and self.client.last_output is not None
+    """Is there an output to publish again instead of waiting (hold_frame)?"""
+    return bool(self.hold_frame) and self.client.last_output is not None
 
-  @staticmethod
-  def _hold_left(frame) -> float:
-    """What is left of the hold for `frame`, from its warp's start."""
-    return HOLD_FRAME - (time.perf_counter() - frame.t0)
+  def _hold_left(self, frame) -> float:
+    """What is left of this model state's hold budget from the warp's start."""
+    return self.hold_frame - (time.perf_counter() - frame.t0)
 
   def _note_hold(self, held: bool) -> str | None:
     """Why the large model should hand back after this frame, if it should:
