@@ -139,13 +139,13 @@ class NativeXnorJetlinkContracts(unittest.TestCase):
     runtime = (ROOT / "openpilot/selfdrive/modeld/modeld.py").read_text()
     manager = (ROOT / "openpilot/system/manager/process_config.py").read_text()
 
-    self.assertIn("jetlink_authority.attach(", runtime)
+    self.assertIn("selected_authority.attach(", runtime)
     self.assertNotIn("def get_ls2_action_from_model(", runtime)
     self.assertIn('action_fn = getattr(model, "get_action_from_model", get_action_from_model)', runtime)
     self.assertIn("jetlink_authority.remote_active(model)", runtime)
     self.assertIn("LS2_AUTHORITY_QUALIFIED", manager)
     self.assertIn("AUTHORITY_ENABLED", manager)
-    self.assertIn("return jetlink_ls2_requested(started) or not is_tinygrad_model", manager)
+    self.assertIn("return jetlink_remote_requested(started) or not is_tinygrad_model", manager)
 
     # The earlier read-only compatibility/audit module never becomes an
     # activation path. Production parity uses the confirmed 0.11.1 adapter.

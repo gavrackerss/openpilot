@@ -67,7 +67,9 @@ class LS2ZoompilotParity(unittest.TestCase):
   def test_ls2_bypasses_dec_and_release_state(self):
     planner = (ROOT / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
     self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
-    self.assertIn("and not ls2_parity_active", planner)
+    self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
+    self.assertIn("jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)", planner)
+    self.assertIn("and not jetlink_parity_active", planner)
     self.assertIn("self._xnor_release_prev_e2e_stop = False", planner)
     self.assertIn("self._xnor_release_stop_frames = 0", planner)
     self.assertIn("self._xnor_release_boost_frames = 0", planner)

@@ -24,16 +24,21 @@ jobs:
           python3 -m py_compile \
             openpilot/jetlink_authority.py \
             openpilot/jetlink_native_authority.py \
+            openpilot/jetlink_v2_authority.py \
+            openpilot/jetlink_v2_native_authority.py \
             openpilot/jetlink_usb_peer.py \
             openpilot/jetlink_shadow_bench.py \
             openpilot/jetlink_xnor_probe.py \
             openpilot/selfdrive/modeld/modeld.py \
             openpilot/selfdrive/controls/lib/longitudinal_planner.py \
             openpilot/system/manager/process_config.py \
-            tools/ls2_recorded_parity.py
+            tools/ls2_recorded_parity.py \
+            tools/v2_recorded_parity.py
       - name: Run passive compatibility contract
         run: python3 tests/test_xnor_v0112_jetlink_contract.py -v
       - name: Run live 0.11.1 parity contract
         run: python3 tests/test_xnor_v0112_jetlink_live_parity.py -v
       - name: Run Zoompilot/Clarity real-road parity contract
         run: python3 tests/test_ls2_zoompilot_parity.py -v
+      - name: Run exact CTM V2 authority contract
+        run: python3 tests/test_xnor_v2_authority.py -v
