@@ -67,8 +67,10 @@ class JetlinkLiveParity(unittest.TestCase):
   def test_ls2_parity_bypasses_xnor_dec_and_release_shaping(self):
     planner = (ROOT / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
     self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
-    self.assertIn("dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not ls2_parity_active)", planner)
-    self.assertIn("and not ls2_parity_active", planner)
+    self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
+    self.assertIn("jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)", planner)
+    self.assertIn("dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active)", planner)
+    self.assertIn("and not jetlink_parity_active", planner)
     self.assertIn("[XNOR_LS2_PARITY] dec=bypassed release=bypassed", planner)
 
   def test_ls2_owns_stock_modeld_only_when_both_old_markers_exist(self):
@@ -82,7 +84,8 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("_XNOR_LS2_SESSION_STARTED", manager)
     self.assertIn("_XNOR_LS2_SESSION_REQUESTED", manager)
     self.assertIn("_jetlink_ls2_markers_present()", manager)
-    self.assertIn("if jetlink_ls2_requested(started):", manager)
+    self.assertIn("ls2 = jetlink_ls2_requested(started)", manager)
+    self.assertIn("if jetlink_remote_requested(started):", manager)
     self.assertIn("return False", manager)
     self.assertIn("return jetlink_remote_requested(started) or not is_tinygrad_model", manager)
 
