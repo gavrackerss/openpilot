@@ -46,7 +46,7 @@ class JetlinkLiveParity(unittest.TestCase):
     modeld = (ROOT / "openpilot/selfdrive/modeld/modeld.py").read_text()
 
     self.assertNotIn("def get_ls2_action_from_model(", modeld)
-    self.assertIn("jetlink_authority.attach(", modeld)
+    self.assertIn("selected_authority.attach(", modeld)
     self.assertIn("jetlink_authority.handed_over(model)", modeld)
     self.assertIn("jetlink_authority.remote_active(model)", modeld)
     self.assertIn('setattr(model, "frame_drop_ratio", frame_drop_ratio)', modeld)
@@ -84,7 +84,7 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("_jetlink_ls2_markers_present()", manager)
     self.assertIn("if jetlink_ls2_requested(started):", manager)
     self.assertIn("return False", manager)
-    self.assertIn("return jetlink_ls2_requested(started) or not is_tinygrad_model", manager)
+    self.assertIn("return jetlink_remote_requested(started) or not is_tinygrad_model", manager)
 
   def test_port_does_not_create_or_auto_arm_authority_markers(self):
     paths = [
