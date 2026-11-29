@@ -182,9 +182,10 @@ class LongitudinalPlanner:
     # Restore the 0.11.1 XNOR planner behavior that the 0.11.2 migration dropped.
     self._xnor_dec = XnorDynamicExperimentalControl(CP)
     self._xnor_dec_diag_frames = 0
-    # Qualified Jetlink authority sessions deliberately bypass XNOR
-    # DEC/release shaping so the remote model is evaluated through the normal
-    # 0.11.2 longitudinal candidates. Read each marker-gated session once.
+    # LS2 parity deliberately bypasses XNOR DEC/release shaping. CTM V2
+    # authority uses the proven 0.11.1 DEC + V232 stop-release behaviour:
+    # ACC recovers road speed when E2E is unnecessarily conservative, while
+    # blended mode still lets the remote model own slowdowns/stops.
     try:
       from openpilot.jetlink_authority import enabled as _ls2_authority_enabled
       self._xnor_ls2_session = bool(_ls2_authority_enabled())
@@ -301,7 +302,9 @@ class LongitudinalPlanner:
     experimental_mode = bool(sm['selfdriveState'].experimentalMode)
     ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)
     v2_authority_active = bool(self._xnor_v2_session and sm['modelV2'].big)
-    jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)
+    # Only LS2 is a strict planner-parity session. CTM V2 is qualified to use
+    # the 0.11.1 DEC/release shaping restored in this planner.
+    jetlink_parity_active = bool(ls2_parity_active)
     dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active)
     if dec_active:
       dec_mode = self._xnor_dec.update(sm, self.fcw, output_should_stop_e2e)
@@ -414,7 +417,7 @@ class LongitudinalPlanner:
       self._xnor_v2_diag_frames += 1
       if self._xnor_v2_diag_frames % 20 == 0:
         cloudlog.info(
-          "[XNOR_V2_AUTHORITY] dec=bypassed release=bypassed "
+          f"[XNOR_V2_AUTHORITY] dec={self._xnor_dec.mode} release={self._xnor_release_boost_frames} "
           + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
           + f"cruise_a={float(self.a_cruise):.3f} final_a={float(self.output_a_target):.3f}"
         )
