@@ -183,7 +183,7 @@ class LongitudinalPlanner:
     self._xnor_dec = XnorDynamicExperimentalControl(CP)
     self._xnor_dec_diag_frames = 0
     # LS2 parity deliberately bypasses XNOR DEC/release shaping. CTM V2
-    # authority uses the proven 0.11.1 DEC + V232 stop-release behaviour:
+    # authority uses the proven 0.11.1 DEC + V232 stop-release behavior:
     # ACC recovers road speed when E2E is unnecessarily conservative, while
     # blended mode still lets the remote model own slowdowns/stops.
     try:
