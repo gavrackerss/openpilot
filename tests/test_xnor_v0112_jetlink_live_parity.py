@@ -68,7 +68,7 @@ class JetlinkLiveParity(unittest.TestCase):
     planner = (ROOT / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
     self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
     self.assertIn("ls2_parity_active = bool(self._xnor_ls2_session and sm['modelV2'].big)", planner)
-    self.assertIn("jetlink_parity_active = bool(ls2_parity_active or v2_authority_active)", planner)
+    self.assertIn("jetlink_parity_active = bool(ls2_parity_active)", planner)
     self.assertIn("dec_active = bool(experimental_mode and self._xnor_dec.enabled() and not jetlink_parity_active)", planner)
     self.assertIn("and not jetlink_parity_active", planner)
     self.assertIn("[XNOR_LS2_PARITY] dec=bypassed release=bypassed", planner)
