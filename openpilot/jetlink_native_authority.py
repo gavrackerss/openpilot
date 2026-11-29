@@ -124,6 +124,7 @@ class NativeModeldWarp:
       name: int(model.frame_buf_params[name][3]) for name in ("img", "big_img")
     }
     self._blob_cache = {}
+    self._pending_warp = None
     self.output = np.empty((2, 6, 128, 256), dtype=np.uint8)
 
   def _frame_tensor(self, name: str, address: int):
@@ -139,9 +140,19 @@ class NativeModeldWarp:
       self._blob_cache[key] = tensor
     return tensor
 
-  def _run_tensors(self, frame_tensor, big_frame_tensor, tfm, big_tfm) -> None:
+  def _start_tensors(self, frame_tensor, big_frame_tensor, tfm, big_tfm) -> None:
+    """Launch the exact compiled QCOM warp without synchronizing it.
+
+    JetlinkModelState.prepare() intentionally overlaps the camera warp with
+    client.drain(), telemetry and scalar-input packing. The previous adapter
+    called warped.numpy() inside start(), which serialized that work and
+    consumed several milliseconds of the 46 ms whole-frame hold budget.
+    """
     import numpy as np
     from openpilot.selfdrive.modeld.compile_modeld import WARP_INPUTS
+
+    if self._pending_warp is not None:
+      raise RuntimeError("Native modeld warp started twice without wait()")
 
     tfm = np.asarray(tfm, dtype=np.float32)
     big_tfm = np.asarray(big_tfm, dtype=np.float32)
@@ -153,23 +164,15 @@ class NativeModeldWarp:
     # These are the exact NPY-backed transform tensors ModelState.run uses.
     self._model.npy["tfm"][:, :] = tfm
     self._model.npy["big_tfm"][:, :] = big_tfm
-    warped = self._model.warp(
+    self._pending_warp = self._model.warp(
       **{k: self._model.input_queues[k] for k in WARP_INPUTS},
       frame=frame_tensor,
       big_frame=big_frame_tensor,
     )
 
-    # numpy() synchronizes the compiled QCOM warp before Jetlink sends it.
-    # Keep a stable host buffer because the transport may retain views until
-    # infer_begin returns.
-    value = warped.numpy()
-    if value.shape != self.output.shape or value.dtype != np.uint8:
-      raise RuntimeError(f"Native modeld warp returned {value.shape} {value.dtype}")
-    np.copyto(self.output, value)
-
   def start(self, frame: int, big_frame: int, tfm, big_tfm) -> None:
     # Live modeld gives us QCOM-importable VisionIPC buffer addresses.
-    self._run_tensors(
+    self._start_tensors(
       self._frame_tensor("img", frame),
       self._frame_tensor("big_img", big_frame),
       tfm,
@@ -187,17 +190,26 @@ class NativeModeldWarp:
       raise ValueError(
         f"Recorded NV12 size changed: {road.size}/{wide.size}, expected {self._frame_size['img']}/{self._frame_size['big_img']}"
       )
-    self._run_tensors(
+    self._start_tensors(
       Tensor(road, device=self._model.WARP_DEV).realize(),
       Tensor(wide, device=self._model.WARP_DEV).realize(),
       tfm,
       big_tfm,
     )
+    self.wait()
     return self.output
 
   def wait(self) -> None:
-    # start() synchronizes through warped.numpy().
-    return None
+    """Synchronize the launched QCOM warp and copy it to the stable send buffer."""
+    import numpy as np
+
+    warped, self._pending_warp = self._pending_warp, None
+    if warped is None:
+      raise RuntimeError("Native modeld warp wait() without start()")
+    value = warped.numpy()
+    if value.shape != self.output.shape or value.dtype != np.uint8:
+      raise RuntimeError(f"Native modeld warp returned {value.shape} {value.dtype}")
+    np.copyto(self.output, value)
 
 def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock'):
   """Stage a native Jetlink model; Zoompilot owns all swaps and demotions."""
