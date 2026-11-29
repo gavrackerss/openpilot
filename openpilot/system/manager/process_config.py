@@ -94,8 +94,14 @@ def jetlink_v2_requested(started: bool) -> bool:
 
 
 def jetlink_remote_requested(started: bool) -> bool:
-  """Any manually qualified Pixel Jetlink authority path requires stock modeld."""
-  return bool(jetlink_ls2_requested(started) or jetlink_v2_requested(started))
+  """Any manually qualified Pixel Jetlink authority path requires stock modeld.
+
+  Evaluate both latches every time; do not short-circuit one session's reset
+  merely because the other authority path is active.
+  """
+  ls2 = jetlink_ls2_requested(started)
+  v2 = jetlink_v2_requested(started)
+  return bool(ls2 or v2)
 
 
 def is_tinygrad_model(started: bool, params: Params, CP: car.CarParams) -> bool:
