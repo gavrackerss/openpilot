@@ -8,7 +8,10 @@ and fallback, matching the Clarity/Zoom architecture.
 """
 from __future__ import annotations
 
-VERSION = "ctm-v2-native-authority-candidate-1"
+import time
+
+VERSION = "ctm-v2-native-authority-candidate-2"
+V2_HOLD_FRAME_S = 0.048
 
 
 def _clarity_v2_model_face():
@@ -96,9 +99,17 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       client.close()
       raise
 
+  class V2JetlinkModelState(JetlinkModelState):
+    @property
+    def _can_hold(self) -> bool:
+      return bool(V2_HOLD_FRAME_S) and self.client.last_output is not None
+
+    def _hold_left(self, frame) -> float:
+      return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
+
   def build(client, spec):
     validate_spec(spec)
-    return JetlinkModelState(
+    return V2JetlinkModelState(
       client,
       spec,
       warp,
@@ -108,8 +119,9 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     )
 
   cloudlog.warning(
-    "xnor-jetlink-v2: exact CTM V2 authority candidate staged; "
-    "resident stock model retained as fallback"
+    "xnor-jetlink-v2: exact CTM V2 authority candidate staged with %.0f ms hold budget; "
+    "resident stock model retained as fallback",
+    V2_HOLD_FRAME_S * 1e3,
   )
   return JoiningModelState(
     _Small(small_model, normalize_stock_views=True),

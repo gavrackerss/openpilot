@@ -96,6 +96,21 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("value = warped.numpy()", wait_block)
     self.assertIn("self._pending_warp", native)
 
+  def test_v2_uses_48ms_hold_without_changing_jetlink_default(self):
+    model_state = (ROOT / "jetlink/openpilot/model_state.py").read_text()
+    native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
+    self.assertIn("HOLD_FRAME = 0.046", model_state)
+    self.assertIn("V2_HOLD_FRAME_S = 0.048", native)
+    self.assertIn("class V2JetlinkModelState(JetlinkModelState):", native)
+    self.assertIn("return bool(V2_HOLD_FRAME_S) and self.client.last_output is not None", native)
+    self.assertIn("return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)", native)
+    self.assertIn("return V2JetlinkModelState(", native)
+    self.assertIn("HOLDS_IN_A_ROW = 5", model_state)
+    self.assertIn("HOLDS_ALLOWED = 20", model_state)
+    self.assertIn("HOLD_WINDOW = 10.0", model_state)
+    self.assertIn("PROVING_FRAMES = 20", model_state)
+    self.assertIn("SETTLING_FRAMES = 3", model_state)
+
   def test_native_path_reuses_clarity_face_and_exact_v2_engine(self):
     native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
     self.assertIn("ModelConstants as V2ModelConstants", native)
