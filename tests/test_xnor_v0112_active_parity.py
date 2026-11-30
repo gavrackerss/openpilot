@@ -199,6 +199,24 @@ class ActiveParityContract(unittest.TestCase):
 
 
 
+  def test_0111_dec_cruise_shaping_and_tesla_hud_speed_are_restored(self):
+    planner = (ROOT / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
+    hud = (ROOT / "openpilot/selfdrive/ui/onroad/hud_renderer.py").read_text()
+    mici_hud = (ROOT / "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py").read_text()
+
+    # DEC-active Tesla sessions use the 0.11.1 ACC envelope even though
+    # Experimental Mode is enabled. LS2/DEC-disabled paths keep native 0.11.2.
+    self.assertIn("dec_cruise_shaped = bool(dec_active)", planner)
+    self.assertIn("get_cruise_accel(experimental_mode and not dec_cruise_shaped", planner)
+    self.assertIn("max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)", planner)
+    self.assertIn("a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))", planner)
+    self.assertIn("target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))", planner)
+
+    for source in (hud, mici_hud):
+      self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', source)
+      self.assertIn("v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA", source)
+      self.assertIn("v_ego = car_state.vEgo if is_tesla else", source)
+
   def test_final_0111_tesla_settings_are_live_controls_not_read_only_rows(self):
     panel = (ROOT / "openpilot/selfdrive/ui/layouts/settings/tesla.py").read_text()
 
