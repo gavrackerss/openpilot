@@ -86,10 +86,16 @@ class HudRenderer(Widget):
     controls_state = sm['controlsState']
     car_state = sm['carState']
 
+    is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
     v_cruise_cluster = car_state.vCruiseCluster
-    self.set_speed = (
-      controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
-    )
+    if is_tesla:
+      # Never fall back to controlsState.deprecated.vCruise on Tesla: in
+      # Experimental Mode that synthetic value is initialised to 105 km/h
+      # (65.2 mph), which can briefly appear as a bogus MAX speed. Prefer the
+      # real Tesla cluster set speed; if unavailable, show no set speed.
+      self.set_speed = v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA
+    else:
+      self.set_speed = controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
 
@@ -101,7 +107,6 @@ class HudRenderer(Widget):
     # Tesla's cluster-speed field can remain non-zero but stale after a speed
     # transition. Do not permanently latch the HUD onto it: carState.vEgo is
     # the live speed used by longitudinal control and matched 0.11.1 behavior.
-    is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
     v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
