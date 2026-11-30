@@ -186,7 +186,7 @@ class HudRenderer(Widget):
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
     # Same Tesla live-speed rule as the standard HUD. vEgoCluster can remain
-    # non-zero but stale; longitudinal control and the working 0.11.1 behaviour
+    # non-zero but stale; longitudinal control and the working 0.11.1 behavior
     # use live carState.vEgo instead.
     v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
