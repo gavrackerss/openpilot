@@ -315,7 +315,13 @@ class LongitudinalPlanner:
         self._xnor_dec.reason = "v2_authority_bypass" if v2_authority_active else "ls2_parity_bypass"
         self._xnor_release_boost_frames = 0
 
-    self.a_cruise = get_cruise_accel(experimental_mode, v_cruise, v_ego,
+    # 0.11.1 DEC contract: DEC changes whether E2E participates, not the
+    # cruise acceleration envelope. While DEC is active, retain the 0.11.1 ACC
+    # shaping (speed-dependent max accel, turn/lateral cap, coast/throttle cap,
+    # and cruise jerk limiting). LS2 parity and DEC-disabled sessions keep the
+    # native 0.11.2 Experimental cruise path unchanged.
+    dec_cruise_shaped = bool(dec_active)
+    self.a_cruise = get_cruise_accel(experimental_mode and not dec_cruise_shaped, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                      accel_coast, self.allow_throttle)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
@@ -401,7 +407,8 @@ class LongitudinalPlanner:
           + f"urgency={self._xnor_dec.urgency:.3f} endpoint={self._xnor_dec.endpoint_x:.1f} "
           + f"expected={self._xnor_dec.expected_distance:.1f} "
           + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
-          + f"cruise_a={float(self.a_cruise):.3f} final_a={float(self.output_a_target):.3f}"
+          + f"cruise_a={float(self.a_cruise):.3f} shaped={int(dec_cruise_shaped)} "
+          + f"final_a={float(self.output_a_target):.3f}"
         )
 
     if ls2_parity_active:
@@ -410,7 +417,8 @@ class LongitudinalPlanner:
         cloudlog.info(
           "[XNOR_LS2_PARITY] dec=bypassed release=bypassed "
           + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
-          + f"cruise_a={float(self.a_cruise):.3f} final_a={float(self.output_a_target):.3f}"
+          + f"cruise_a={float(self.a_cruise):.3f} shaped={int(dec_cruise_shaped)} "
+          + f"final_a={float(self.output_a_target):.3f}"
         )
 
     if v2_authority_active:

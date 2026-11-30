@@ -162,10 +162,14 @@ class HudRenderer(Widget):
     controls_state = sm['controlsState']
     car_state = sm['carState']
 
+    is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
     v_cruise_cluster = car_state.vCruiseCluster
-    set_speed = (
-      controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
-    )
+    if is_tesla:
+      # Tesla must never display the Experimental default 105 km/h (65.2 mph)
+      # when its real cluster set-speed sample is temporarily unavailable.
+      set_speed = v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA
+    else:
+      set_speed = controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
     engaged = sm['selfdriveState'].enabled
     if (engaged and not self._engaged and not ui_state.usbgpu_loading and ui_state.usbgpu_active is not True and
         ui_state.sm.recv_frame['modelV2'] > ui_state.started_frame):
@@ -181,7 +185,10 @@ class HudRenderer(Widget):
 
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
+    # Same Tesla live-speed rule as the standard HUD. vEgoCluster can remain
+    # non-zero but stale; longitudinal control and the working 0.11.1 behavior
+    # use live carState.vEgo instead.
+    v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 

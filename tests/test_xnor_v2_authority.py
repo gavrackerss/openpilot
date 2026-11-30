@@ -174,11 +174,18 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("[XNOR_V232_RELEASE]", planner)
     self.assertIn("[XNOR_V2_AUTHORITY] dec={self._xnor_dec.mode} release={self._xnor_release_boost_frames}", planner)
     self.assertNotIn("[XNOR_V2_AUTHORITY] dec=bypassed release=bypassed", planner)
+    self.assertIn("dec_cruise_shaped = bool(dec_active)", planner)
+    self.assertIn("get_cruise_accel(experimental_mode and not dec_cruise_shaped", planner)
 
-  def test_tesla_hud_uses_live_vego_instead_of_latching_stale_cluster_speed(self):
-    hud = (ROOT / "openpilot/selfdrive/ui/onroad/hud_renderer.py").read_text()
-    self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', hud)
-    self.assertIn("v_ego = car_state.vEgo if is_tesla else", hud)
+  def test_tesla_huds_use_live_vego_and_never_fall_back_to_65mph_experimental_default(self):
+    for rel in (
+      "openpilot/selfdrive/ui/onroad/hud_renderer.py",
+      "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
+    ):
+      hud = (ROOT / rel).read_text()
+      self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', hud)
+      self.assertIn("v_ego = car_state.vEgo if is_tesla else", hud)
+      self.assertIn("v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA", hud)
 
   def test_live_source_never_creates_authority_markers(self):
     paths = [
