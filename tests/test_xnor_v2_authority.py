@@ -111,6 +111,25 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("PROVING_FRAMES = 20", model_state)
     self.assertIn("SETTLING_FRAMES = 3", model_state)
 
+  def test_v2_allows_one_proving_hold_without_changing_shared_policy(self):
+    model_state = (ROOT / "jetlink/openpilot/model_state.py").read_text()
+    native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
+
+    # Shared/LS2 proving remains zero-tolerance.
+    self.assertIn("if self._frame_id <= PROVING_FRAMES:", model_state)
+    self.assertIn("return f'held frame {self._frame_id} of the first {PROVING_FRAMES}'", model_state)
+
+    # CTM V2 alone permits exactly one normal-tail hold during frames 4-20.
+    self.assertIn("self._v2_proving_holds = 0", native)
+    self.assertIn("self._v2_proving_holds += 1", native)
+    self.assertIn("if self._v2_proving_holds <= 1:", native)
+    self.assertIn("return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'", native)
+
+    # Steady-state protections remain the shared values.
+    self.assertIn("if self._holds_in_a_row >= HOLDS_IN_A_ROW:", native)
+    self.assertIn("if len(self._holds) > HOLDS_ALLOWED:", native)
+    self.assertIn("HOLD_WINDOW", native)
+
   def test_native_path_reuses_clarity_face_and_exact_v2_engine(self):
     native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
     self.assertIn("ModelConstants as V2ModelConstants", native)
