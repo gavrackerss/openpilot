@@ -8,6 +8,7 @@ on:
       - 'openpilot/selfdrive/controls/controlsd.py'
       - 'openpilot/selfdrive/selfdrived/hybrid_alerts.py'
       - 'openpilot/selfdrive/selfdrived/selfdrived.py'
+      - 'openpilot/selfdrive/controls/lib/desire_helper.py'
       - 'openpilot/selfdrive/controls/lib/longcontrol.py'
       - 'openpilot/selfdrive/controls/lib/longitudinal_planner.py'
       - 'openpilot/selfdrive/car/cruise.py'
@@ -18,6 +19,7 @@ on:
       - 'tests/test_xnor_v0112_active_parity.py'
       - 'tests/test_xnor_v0112_native_pedal_inhibit.py'
       - 'tests/test_xnor_v0112_hybrid_steering_alerts.py'
+      - 'tests/test_xnor_v0112_nonhybrid_alc.py'
       - '.github/workflows/xnor-v0112-active-parity.yml'
   workflow_dispatch:
 
@@ -42,6 +44,7 @@ jobs:
             openpilot/selfdrive/selfdrived/hybrid_alerts.py \
             openpilot/selfdrive/selfdrived/selfdrived.py \
             openpilot/selfdrive/controls/controlsd.py \
+            openpilot/selfdrive/controls/lib/desire_helper.py \
             openpilot/selfdrive/controls/lib/longcontrol.py \
             openpilot/selfdrive/controls/lib/longitudinal_planner.py \
             openpilot/selfdrive/car/cruise.py \
@@ -77,6 +80,8 @@ jobs:
         run: scripts/lint/lint.sh
       - name: Build openpilot
         run: scons
+      - name: Run restored non-Hybrid ALC regression
+        run: PYTHONPATH="$PWD" python3 tests/test_xnor_v0112_nonhybrid_alc.py -v
       - name: Run unit tests
         env:
           RAYLIB_BACKEND: headless
