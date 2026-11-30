@@ -37,7 +37,14 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
   """Stage exact CTM V2 with the resident stock QCOM model as fallback."""
   from jetlink.client import JetlinkClient
   from jetlink.openpilot.joining import JoiningModelState
-  from jetlink.openpilot.model_state import JetlinkModelState
+  from jetlink.openpilot.model_state import (
+    HOLDS_ALLOWED,
+    HOLDS_IN_A_ROW,
+    HOLD_WINDOW,
+    PROVING_FRAMES,
+    SETTLING_FRAMES,
+    JetlinkModelState,
+  )
   from openpilot.common.swaglog import cloudlog
   from openpilot.jetlink_authority import _Small, _Control, _Progress, _reset_small
   from openpilot.jetlink_native_authority import (
@@ -99,12 +106,50 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       raise
 
   class V2JetlinkModelState(JetlinkModelState):
+    def __init__(self, *args, **kwargs):
+      super().__init__(*args, **kwargs)
+      self._v2_proving_holds = 0
+
     @property
     def _can_hold(self) -> bool:
       return bool(V2_HOLD_FRAME_S) and self.client.last_output is not None
 
     def _hold_left(self, frame) -> float:
       return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
+
+    def _note_hold(self, held: bool) -> str | None:
+      """CTM V2 tolerates one normal-tail hold while proving.
+
+      The shared Jetlink policy remains unchanged for LS2/other models. Frames
+      1-3 retain the shared settling allowance; during frames 4-20 the first
+      held frame is tolerated and the second proves the host is behind. After
+      proving, the normal consecutive and rolling-window guards apply unchanged.
+      """
+      if not held:
+        self._holds_in_a_row = 0
+        return None
+
+      self.trips.held += 1
+      now = time.monotonic()
+      self._holds.append(now)
+      while now - self._holds[0] > HOLD_WINDOW:
+        self._holds.popleft()
+      self._holds_in_a_row += 1
+
+      if self._frame_id <= SETTLING_FRAMES:
+        return None
+
+      if self._frame_id <= PROVING_FRAMES:
+        self._v2_proving_holds += 1
+        if self._v2_proving_holds <= 1:
+          return None
+        return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'
+
+      if self._holds_in_a_row >= HOLDS_IN_A_ROW:
+        return f'held {self._holds_in_a_row} frames in a row'
+      if len(self._holds) > HOLDS_ALLOWED:
+        return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
+      return None
 
   def build(client, spec):
     validate_spec(spec)
