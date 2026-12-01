@@ -162,12 +162,17 @@ class HudRenderer(Widget):
     controls_state = sm['controlsState']
     car_state = sm['carState']
 
-    is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+    live_cp = sm["carParams"] if sm.recv_frame["carParams"] >= ui_state.started_frame else None
+    is_tesla = bool(
+      (ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+      or (live_cp is not None and getattr(live_cp, "brand", "") == "tesla")
+    )
     v_cruise_cluster = car_state.vCruiseCluster
     if is_tesla:
       # Tesla must never display the Experimental default 105 km/h (65.2 mph)
       # when its real cluster set-speed sample is temporarily unavailable.
-      set_speed = v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA
+      tesla_set_ms = float(car_state.cruiseState.speedCluster)
+      set_speed = tesla_set_ms * CV.MS_TO_KPH if tesla_set_ms > 0.0 else SET_SPEED_NA
     else:
       set_speed = controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
     engaged = sm['selfdriveState'].enabled
