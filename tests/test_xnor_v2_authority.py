@@ -130,6 +130,45 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("if len(self._holds) > HOLDS_ALLOWED:", native)
     self.assertIn("HOLD_WINDOW", native)
 
+  def test_v2_mid_drive_recovery_shadow_proves_before_authority(self):
+    native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
+    adapter = (ROOT / "openpilot/jetlink_authority.py").read_text()
+
+    self.assertIn('VERSION = "ctm-v2-native-authority-candidate-3"', native)
+    self.assertIn("V2_RECOVERY_PROVE_FRAMES = 20", native)
+    self.assertIn("class V2RecoveringJoiningModelState(JoiningModelState):", native)
+    self.assertIn("recovery_engaged=_Control.engaged", native)
+    self.assertIn("self._v2_ever_active", native)
+    self.assertIn("shadow.prepare(bufs, transforms, shadow_inputs)", native)
+    self.assertIn("shadow.send(False)", native)
+    self.assertIn("result = self._small.run(bufs, transforms, inputs, after_enqueue)", native)
+    self.assertIn("fresh = shadow.shadow_finish()", native)
+    self.assertIn("if self._v2_shadow_good >= V2_RECOVERY_PROVE_FRAMES:", native)
+    self.assertIn("self._v2_shadow_ready = True", native)
+    self.assertIn("self._v2_promote_shadow(proved=True)", native)
+    self.assertIn("return V2RecoveringJoiningModelState(", native)
+
+    # Recovery must distinguish a genuinely engaged/fresh control state from
+    # the base joiner's fail-closed in_control=True result on stale messages.
+    self.assertIn("def engaged() -> bool:", adapter)
+    self.assertIn("sm.all_alive(services) and sm.all_valid(services)", adapter)
+
+  def test_v2_shadow_never_returns_remote_output_before_promotion(self):
+    native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
+    shadow_start = native.index("    def _v2_run_shadow(")
+    shadow_end = native.index("    def run(", shadow_start)
+    shadow = native[shadow_start:shadow_end]
+
+    # Remote prepare/send overlaps local inference, but the current frame is
+    # always published from resident QCOM. Promotion is only a next-frame flag.
+    self.assertIn("shadow.prepare(", shadow)
+    self.assertIn("shadow.send(False)", shadow)
+    self.assertIn("result = self._small.run(", shadow)
+    self.assertIn("shadow.shadow_finish()", shadow)
+    self.assertIn("self._v2_shadow_ready = True", shadow)
+    self.assertIn("return result", shadow)
+    self.assertNotIn("return shadow", shadow)
+
   def test_native_path_reuses_clarity_face_and_exact_v2_engine(self):
     native = (ROOT / "openpilot/jetlink_v2_native_authority.py").read_text()
     self.assertIn("ModelConstants as V2ModelConstants", native)
