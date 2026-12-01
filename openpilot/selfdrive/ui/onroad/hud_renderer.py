@@ -86,14 +86,19 @@ class HudRenderer(Widget):
     controls_state = sm['controlsState']
     car_state = sm['carState']
 
-    is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+    live_cp = sm["carParams"] if sm.recv_frame["carParams"] >= ui_state.started_frame else None
+    is_tesla = bool(
+      (ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+      or (live_cp is not None and getattr(live_cp, "brand", "") == "tesla")
+    )
     v_cruise_cluster = car_state.vCruiseCluster
     if is_tesla:
       # Never fall back to controlsState.deprecated.vCruise on Tesla: in
       # Experimental Mode that synthetic value is initialized to 105 km/h
       # (65.2 mph), which can briefly appear as a bogus MAX speed. Prefer the
       # real Tesla cluster set speed; if unavailable, show no set speed.
-      self.set_speed = v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA
+      tesla_set_ms = float(car_state.cruiseState.speedCluster)
+      self.set_speed = tesla_set_ms * CV.MS_TO_KPH if tesla_set_ms > 0.0 else SET_SPEED_NA
     else:
       self.set_speed = controls_state.deprecated.vCruise if v_cruise_cluster == 0.0 else v_cruise_cluster
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA

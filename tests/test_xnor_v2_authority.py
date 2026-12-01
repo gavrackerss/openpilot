@@ -183,9 +183,9 @@ class V2AuthorityContract(unittest.TestCase):
       "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
     ):
       hud = (ROOT / rel).read_text()
-      self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', hud)
+      self.assertIn('live_cp = sm["carParams"]', hud)
       self.assertIn("v_ego = car_state.vEgo if is_tesla else", hud)
-      self.assertIn("v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA", hud)
+      self.assertIn("tesla_set_ms = float(car_state.cruiseState.speedCluster)", hud)
 
   def test_live_source_never_creates_authority_markers(self):
     paths = [

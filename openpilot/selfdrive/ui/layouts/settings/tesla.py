@@ -178,7 +178,7 @@ class TeslaLayout(XnorPanel):
       value = float(selection.split(maxsplit=1)[0])
     except (ValueError, IndexError):
       return
-    self._params.put("TinklaFollowDistance", f"{max(0.5, min(3.0, value)):.2f}")
+    self._params.put("TinklaFollowDistance", float(max(0.5, min(3.0, value))))
 
   def _show_hands_on_level(self):
     options = [str(v) for v in range(1, 5)]
@@ -189,7 +189,7 @@ class TeslaLayout(XnorPanel):
       value = int(selection)
     except ValueError:
       return
-    self._params.put("TinklaHandsOnLevel", str(max(1, min(4, value))))
+    self._params.put("TinklaHandsOnLevel", float(max(1, min(4, value))))
 
   def _show_radar_offset(self):
     options = [f"{(x / 10.0):+.1f} m" for x in range(-10, 11)]
@@ -200,7 +200,7 @@ class TeslaLayout(XnorPanel):
       value = float(selection.split(maxsplit=1)[0])
     except (ValueError, IndexError):
       return
-    self._params.put("TinklaRadarOffset", f"{max(-1.0, min(1.0, value)):+.1f}")
+    self._params.put("TinklaRadarOffset", float(max(-1.0, min(1.0, value))))
 
   def _show_speed_limit_offset(self):
     is_metric = self._params.get_bool("IsMetric")
@@ -218,7 +218,7 @@ class TeslaLayout(XnorPanel):
     is_metric = self._params.get_bool("IsMetric")
     min_v = -30.0 if is_metric else -20.0
     max_v = 30.0 if is_metric else 20.0
-    self._params.put("TinklaSpeedLimitOffset", f"{max(min_v, min(max_v, value)):.1f}")
+    self._params.put("TinklaSpeedLimitOffset", float(max(min_v, min(max_v, value))))
 
   def _show_alc_delay(self):
     options = [f"{(x / 2.0):.1f} s" for x in range(21)]
@@ -229,4 +229,4 @@ class TeslaLayout(XnorPanel):
       value = float(selection.split(maxsplit=1)[0])
     except (ValueError, IndexError):
       return
-    self._params.put("TinklaAlcDelay", f"{max(0.0, min(10.0, value)):.1f}")
+    self._params.put("TinklaAlcDelay", float(max(0.0, min(10.0, value))))
