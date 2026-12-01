@@ -87,8 +87,10 @@ class DesireHelper:
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
       elif self.lane_change_state == LaneChangeState.preLaneChange:
-        # Update lane change direction
-        self.lane_change_direction = self.get_lane_change_direction(carstate)
+        # Preserve the original comfort-tap direction after the physical blinker
+        # pulse ends. A short Tesla tap is expected to finish before ALC delay.
+        if one_blinker:
+          self.lane_change_direction = self.get_lane_change_direction(carstate)
 
         torque_applied = carstate.steeringPressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
@@ -108,7 +110,16 @@ class DesireHelper:
           and (time.monotonic() - self._xnor_pre_lane_change_start_t) >= self._xnor_alc_delay_s
         )
 
-        if not one_blinker or below_lane_change_speed:
+        # Non-Hybrid automatic ALC owns the remembered comfort tap through the
+        # configured delay. Native/Hybrid and manual lane changes still require
+        # a live blinker, matching their existing 0.11.2 contract.
+        auto_tap_latched = bool(
+          self._xnor_alc_enabled
+          and not self._xnor_hybrid_native_ap
+          and self._xnor_pre_lane_change_start_t is not None
+        )
+
+        if below_lane_change_speed or (not one_blinker and not auto_tap_latched):
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
