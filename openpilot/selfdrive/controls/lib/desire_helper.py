@@ -22,16 +22,13 @@ class DesireHelper:
     self.prev_one_blinker = False
     self.desire = log.Desire.none
 
-    # Restore the 0.11.1/Unity non-Hybrid ALC contract at the model lane-change
-    # state owner. A valid indicator request may auto-start after TinklaAlcDelay
-    # without requiring synthetic steering torque from CarState.
-    #
-    # Hybrid remains separate: it continues to use its existing native/EPAS
-    # handover path and never receives this automatic transition.
+    # Restore the 0.11.1/Unity ALC contract at the model lane-change state owner.
+    # A valid indicator request may auto-start after TinklaAlcDelay without
+    # requiring synthetic steering torque from CarState. The Hybrid preference
+    # must not disable automatic lane changes.
     self._params = params if params is not None else Params()
     self._xnor_alc_enabled = False
     self._xnor_alc_delay_s = 2.0
-    self._xnor_hybrid_native_ap = False
     self._xnor_last_param_poll_t = -1e9
     self._xnor_pre_lane_change_start_t = None
 
@@ -57,14 +54,6 @@ class DesireHelper:
     except (UnknownKeyName, OSError, TypeError, ValueError):
       self._xnor_alc_delay_s = 2.0
     self._xnor_alc_delay_s = max(0.0, min(self._xnor_alc_delay_s, 10.0))
-
-    try:
-      self._xnor_hybrid_native_ap = (
-        self._params.get_bool("TinklaHybridNativeAP")
-        and not self._params.get_bool("TinklaAutopilotDisabled")
-      )
-    except (UnknownKeyName, OSError):
-      self._xnor_hybrid_native_ap = False
 
   def update(self, carstate, lateral_active, lane_change_prob):
     self._poll_xnor_alc_params()
@@ -99,20 +88,17 @@ class DesireHelper:
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
 
-        # 0.11.1/Unity parity: in non-Hybrid mode, TinklaEnableALC allows
-        # preLaneChange to start automatically after the configured delay.
-        # Manual steering torque remains an immediate trigger. Hybrid is
-        # deliberately excluded so its native/EPAS handover contract is unchanged.
+        # 0.11.1/Unity parity: TinklaEnableALC allows preLaneChange to start
+        # automatically after the configured delay in every Tesla mode.
+        # Manual steering torque remains an immediate trigger.
         auto_start = bool(
           self._xnor_alc_enabled
-          and not self._xnor_hybrid_native_ap
           and self._xnor_pre_lane_change_start_t is not None
           and (time.monotonic() - self._xnor_pre_lane_change_start_t) >= self._xnor_alc_delay_s
         )
 
-        # Non-Hybrid automatic ALC owns the remembered comfort tap through the
-        # configured delay. Native/Hybrid and manual lane changes still require
-        # a live blinker, matching their existing 0.11.2 contract.
+        # Automatic ALC owns the remembered comfort tap through the configured
+        # delay regardless of the Hybrid preference.
         auto_tap_latched = bool(
           self._xnor_alc_enabled
           and not self._xnor_hybrid_native_ap
