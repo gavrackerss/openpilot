@@ -213,8 +213,8 @@ class ActiveParityContract(unittest.TestCase):
     self.assertIn("target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))", planner)
 
     for source in (hud, mici_hud):
-      self.assertIn('is_tesla = bool(ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")', source)
-      self.assertIn("v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA", source)
+      self.assertIn('live_cp = sm["carParams"]', source)
+      self.assertIn("tesla_set_ms = float(car_state.cruiseState.speedCluster)", source)
       self.assertIn("v_ego = car_state.vEgo if is_tesla else", source)
 
   def test_tesla_typed_settings_and_live_hud_sources_are_used(self):
