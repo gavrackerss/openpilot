@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import time
 import threading
@@ -222,8 +223,34 @@ class Car:
       self.v_cruise_helper.initialize_v_cruise(self.CS_prev, self.experimental_mode)
 
     # TODO: mirror the carState.cruiseState struct?
-    CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)
+    # Preserve the driver's OP-owned base ceiling independently of temporary
+    # Tesla LONG/lead/curve reductions. This is the 0.11.1 V202/V231 contract:
+    # the V229 owner may replace the published planner ceiling with LONG's
+    # fresh posted-limit target without destroying VCruiseHelper's base speed.
+    base_kph = float(self.v_cruise_helper.v_cruise_kph)
+    CS.vCruise = base_kph
     CS.vCruiseCluster = float(self.v_cruise_helper.v_cruise_cluster_kph)
+
+    if getattr(self.CP, "brand", "") == "tesla":
+      self.CI.CS._xnor_op_base_set_speed_ms = (base_kph * 1000.0 / 3600.0) if 0.0 < base_kph < 255.0 else 0.0
+      v229_owner = bool(getattr(getattr(self.CI, "CC", None), "_v229_owner_now", False))
+      if (v229_owner and bool(self.sm['carControl'].enabled) and bool(CS.cruiseState.enabled)
+          and 0.0 < base_kph < 255.0):
+        long_module = getattr(getattr(self.CI, "CC", None), "_long_module", None)
+        now_ms = time.monotonic_ns() // 1_000_000
+        setsync_ms = getattr(long_module, "v231_setsync_target_ms", None)
+        setsync_time = int(getattr(long_module, "v231_setsync_mono_ms", 0) or 0)
+
+        if setsync_ms is not None and 0 <= now_ms - setsync_time <= 700:
+          # 0.11.1 V231: while Unity-style stop/go owns longitudinal, the
+          # posted speed target is the automatic planner ceiling. This permits
+          # bidirectional 30/40/50/60/70 transitions while leads, curves and
+          # E2E stops remain temporary constraints below that ceiling.
+          setsync_ms = float(setsync_ms)
+          if math.isfinite(setsync_ms) and setsync_ms > 0.0:
+            effective_kph = setsync_ms * 3.6
+            CS.vCruise = min(145.0, max(0.0, effective_kph))
+            CS.vCruiseCluster = CS.vCruise
 
     return CS, RD
 
