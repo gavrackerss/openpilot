@@ -240,6 +240,8 @@ class ActiveParityContract(unittest.TestCase):
     self.assertIn("auto_tap_latched = bool(", desire)
     self.assertIn("if one_blinker:", desire)
     self.assertIn("if below_lane_change_speed or (not one_blinker and not auto_tap_latched):", desire)
+    self.assertNotIn("_xnor_hybrid_native_ap", desire)
+    self.assertNotIn('get_bool("TinklaHybridNativeAP")', desire)
 
   def test_final_0111_tesla_settings_are_live_controls_not_read_only_rows(self):
     panel = (ROOT / "openpilot/selfdrive/ui/layouts/settings/tesla.py").read_text()
@@ -316,17 +318,19 @@ class ActiveParityContract(unittest.TestCase):
     ):
       self.assertIn(marker, state)
 
-    # Non-Hybrid ALC used a delayed steering nudge after preLaneChange. Hybrid
-    # remains independent, exactly as in 0.11.1.
+    # ALC uses the delayed steering nudge after preLaneChange in every Tesla
+    # mode. The saved Hybrid preference must not suppress the ALC trigger.
     for marker in (
       "def _apply_legacy_alc_engagement_nudge",
-      "self.hybrid_native_ap",
       'getattr(self, "alca_need_engagement", False)',
       "ret.steeringPressed = True",
       "ret.steeringTorque = 2.0",
       "ret.steeringTorque = -2.0",
     ):
       self.assertIn(marker, state)
+    nudge_start = state.index("def _apply_legacy_alc_engagement_nudge")
+    nudge_end = state.index("def _update_native_alc_state", nudge_start)
+    self.assertNotIn("self.hybrid_native_ap", state[nudge_start:nudge_end])
 
   def test_0111_di_prime_and_set_transition_support_are_pinned(self):
     ctrl = (ROOT / "opendbc_repo/opendbc/car/tesla/carcontroller.py").read_text()
