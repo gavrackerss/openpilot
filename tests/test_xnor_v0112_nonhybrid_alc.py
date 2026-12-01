@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression coverage for restored Tesla non-Hybrid automatic lane changes."""
+"""Regression coverage for restored Tesla automatic lane changes in all modes."""
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -41,7 +41,7 @@ def car_state(*, speed_mph=50.0, left=True, right=False, steering_pressed=False,
   )
 
 
-class NonHybridAutomaticLaneChange(unittest.TestCase):
+class AutomaticLaneChangeAllModes(unittest.TestCase):
   def test_indicator_auto_starts_after_configured_delay(self):
     dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=2.0, hybrid=False))
     cs = car_state()
@@ -105,7 +105,7 @@ class NonHybridAutomaticLaneChange(unittest.TestCase):
       dh.update(car_state(steering_pressed=True, steering_torque=2.0), True, 1.0)
       self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
 
-  def test_hybrid_never_uses_nonhybrid_auto_start(self):
+  def test_hybrid_flag_does_not_disable_auto_start(self):
     dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=0.5, hybrid=True))
 
     with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
@@ -113,9 +113,27 @@ class NonHybridAutomaticLaneChange(unittest.TestCase):
       dh.update(car_state(), True, 1.0)
       self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
 
-      monotonic.return_value = 1.0
+      monotonic.return_value = 0.51
       dh.update(car_state(), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+
+  def test_hybrid_flag_preserves_comfort_tap_until_auto_start(self):
+    dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=0.5, hybrid=True))
+
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
+      monotonic.return_value = 0.0
+      dh.update(car_state(left=False, right=True), True, 1.0)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
+
+      monotonic.return_value = 0.2
+      dh.update(car_state(left=False, right=False), True, 1.0)
       self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
+
+      monotonic.return_value = 0.51
+      dh.update(car_state(left=False, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
 
   def test_disabled_alc_does_not_auto_start(self):
     dh = DesireHelper(params=FakeParams(enable_alc=False, alc_delay=0.1, hybrid=False))
