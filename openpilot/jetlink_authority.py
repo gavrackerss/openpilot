@@ -324,6 +324,28 @@ class _Control:
     except Exception:
       return True
 
+  @staticmethod
+  def engaged() -> bool:
+    """True only when fresh control messages confirm OP currently has authority.
+
+    in_control() is called immediately before this by JoiningModelState.run()
+    and updates the shared SubMaster. Keep recovery fail-closed on stale/invalid
+    state rather than treating the conservative in_control=True result as an
+    engaged vehicle.
+    """
+    try:
+      sm = _Control.sm
+      if sm is None:
+        return False
+      services = ['carState', 'carControl', 'selfdriveState']
+      return bool(
+        sm.all_alive(services) and sm.all_valid(services)
+        and (sm['carControl'].enabled or getattr(sm['carControl'], 'latActive', False)
+             or sm['selfdriveState'].enabled or sm['selfdriveState'].active)
+      )
+    except Exception:
+      return False
+
 
 def _reset_small(small):
   """Zero the resident local model history in-place before LS2 fallback.
