@@ -217,6 +217,30 @@ class ActiveParityContract(unittest.TestCase):
       self.assertIn("v_cruise_cluster if v_cruise_cluster > 0.0 else SET_SPEED_NA", source)
       self.assertIn("v_ego = car_state.vEgo if is_tesla else", source)
 
+  def test_tesla_typed_settings_and_live_hud_sources_are_used(self):
+    panel = (ROOT / "openpilot/selfdrive/ui/layouts/settings/tesla.py").read_text()
+    hud = (ROOT / "openpilot/selfdrive/ui/onroad/hud_renderer.py").read_text()
+    mici_hud = (ROOT / "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py").read_text()
+    desire = (ROOT / "openpilot/selfdrive/controls/lib/desire_helper.py").read_text()
+
+    for key in (
+      "TinklaFollowDistance",
+      "TinklaHandsOnLevel",
+      "TinklaRadarOffset",
+      "TinklaSpeedLimitOffset",
+      "TinklaAlcDelay",
+    ):
+      self.assertIn(f'self._params.put("{key}", float(', panel)
+
+    for source in (hud, mici_hud):
+      self.assertIn('live_cp = sm["carParams"]', source)
+      self.assertIn("tesla_set_ms = float(car_state.cruiseState.speedCluster)", source)
+      self.assertIn("v_ego = car_state.vEgo if is_tesla else", source)
+
+    self.assertIn("auto_tap_latched = bool(", desire)
+    self.assertIn("if one_blinker:", desire)
+    self.assertIn("if below_lane_change_speed or (not one_blinker and not auto_tap_latched):", desire)
+
   def test_final_0111_tesla_settings_are_live_controls_not_read_only_rows(self):
     panel = (ROOT / "openpilot/selfdrive/ui/layouts/settings/tesla.py").read_text()
 
