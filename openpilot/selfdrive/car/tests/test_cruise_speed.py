@@ -149,3 +149,41 @@ class TestVCruiseHelper(OpenpilotTestCase):
         self.enable(float(v_ego), experimental_mode)
         assert V_CRUISE_INITIAL <= self.v_cruise_helper.v_cruise_kph <= V_CRUISE_MAX
         assert self.v_cruise_helper.v_cruise_initialized
+
+
+  def test_tesla_op_long_experimental_seeds_from_cluster_set_speed(self):
+    cp = car.CarParams(brand="tesla", pcmCruise=True, openpilotLongitudinalControl=True)
+    helper = VCruiseHelper(cp)
+    tesla_set_mph = 70.0
+    cs = car.CarState(
+      vEgo=55.0 * CV.MPH_TO_MS,
+      cruiseState={
+        "available": True,
+        "speed": 65.0 * CV.MPH_TO_MS,
+        "speedCluster": tesla_set_mph * CV.MPH_TO_MS,
+      },
+    )
+
+    helper.initialize_v_cruise(cs, experimental_mode=True)
+
+    expected_kph = round(tesla_set_mph * CV.MPH_TO_KPH)
+    assert helper.v_cruise_kph == expected_kph
+    assert helper.v_cruise_kph > 105
+
+
+  def test_tesla_op_long_experimental_falls_back_to_stock_set_when_cluster_missing(self):
+    cp = car.CarParams(brand="tesla", pcmCruise=True, openpilotLongitudinalControl=True)
+    helper = VCruiseHelper(cp)
+    stock_set_mph = 72.0
+    cs = car.CarState(
+      vEgo=60.0 * CV.MPH_TO_MS,
+      cruiseState={
+        "available": True,
+        "speed": stock_set_mph * CV.MPH_TO_MS,
+        "speedCluster": 0.0,
+      },
+    )
+
+    helper.initialize_v_cruise(cs, experimental_mode=True)
+
+    assert helper.v_cruise_kph == round(stock_set_mph * CV.MPH_TO_KPH)
