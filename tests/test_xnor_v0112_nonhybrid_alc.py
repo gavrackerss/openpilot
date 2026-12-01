@@ -60,6 +60,39 @@ class NonHybridAutomaticLaneChange(unittest.TestCase):
       dh.update(cs, True, 1.0)
       self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
 
+  def test_comfort_tap_can_end_before_delay_and_direction_is_preserved(self):
+    dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=0.5, hybrid=False))
+
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
+      monotonic.return_value = 0.0
+      dh.update(car_state(left=True, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.left)
+
+      # Tesla comfort-tap pulse ends before the configured delay.
+      monotonic.return_value = 0.2
+      dh.update(car_state(left=False, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.left)
+
+      monotonic.return_value = 0.51
+      dh.update(car_state(left=False, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.left)
+
+  def test_right_comfort_tap_preserves_right_direction(self):
+    dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=0.5, hybrid=False))
+
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
+      monotonic.return_value = 0.0
+      dh.update(car_state(left=False, right=True), True, 1.0)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
+
+      monotonic.return_value = 0.6
+      dh.update(car_state(left=False, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
+
   def test_manual_torque_still_starts_immediately(self):
     dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=2.0, hybrid=False))
 
