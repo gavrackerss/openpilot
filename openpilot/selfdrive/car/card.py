@@ -14,6 +14,7 @@ from openpilot.common.realtime import config_realtime_process, Priority, Ratekee
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
 
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallable
 from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
@@ -232,7 +233,7 @@ class Car:
     CS.vCruiseCluster = float(self.v_cruise_helper.v_cruise_cluster_kph)
 
     if getattr(self.CP, "brand", "") == "tesla":
-      self.CI.CS._xnor_op_base_set_speed_ms = (base_kph * 1000.0 / 3600.0) if 0.0 < base_kph < 255.0 else 0.0
+      self.CI.CS._xnor_op_base_set_speed_ms = (base_kph * CV.KPH_TO_MS) if 0.0 < base_kph < 255.0 else 0.0
       v229_owner = bool(getattr(getattr(self.CI, "CC", None), "_v229_owner_now", False))
       if (v229_owner and bool(self.sm['carControl'].enabled) and bool(CS.cruiseState.enabled)
           and 0.0 < base_kph < 255.0):
@@ -248,7 +249,7 @@ class Car:
           # E2E stops remain temporary constraints below that ceiling.
           setsync_ms = float(setsync_ms)
           if math.isfinite(setsync_ms) and setsync_ms > 0.0:
-            effective_kph = setsync_ms * 3.6
+            effective_kph = setsync_ms * CV.MS_TO_KPH
             CS.vCruise = min(145.0, max(0.0, effective_kph))
             CS.vCruiseCluster = CS.vCruise
 
