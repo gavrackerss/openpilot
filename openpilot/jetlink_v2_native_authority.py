@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-2"
+VERSION = "ctm-v2-native-authority-candidate-3"
 V2_HOLD_FRAME_S = 0.048
+V2_RECOVERY_PROVE_FRAMES = 20
+V2_RECOVERY_MAX_POST_SETTLE_HOLDS = 1
 
 
 def _clarity_v2_model_face():
@@ -36,7 +38,8 @@ def _clarity_v2_model_face():
 def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stock"):
   """Stage exact CTM V2 with the resident stock QCOM model as fallback."""
   from jetlink.client import JetlinkClient
-  from jetlink.openpilot.joining import JoiningModelState
+  from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState
+  from jetlink.protocol import NotFinite
   from jetlink.openpilot.model_state import (
     HOLDS_ALLOWED,
     HOLDS_IN_A_ROW,
@@ -151,6 +154,43 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
       return None
 
+
+    def shadow_finish(self) -> bool:
+      """Finish a recovery-shadow frame without ever making it authoritative.
+
+      The remote request is sent before the resident QCOM model runs, so Pixel
+      inference overlaps local inference. We then wait only for the remainder
+      of the normal 48 ms CTM frame budget. A late first/cold reply is left in
+      flight for the next prepare().drain(); it can never stall the controlling
+      local model out to the client's 200 ms failure deadline.
+      """
+      frame, self._frame = self._frame, None
+      if frame is None:
+        raise RuntimeError("CTM V2 shadow finish without a prepared frame")
+
+      if frame.seq is None:
+        self.held = True
+        return False
+
+      hold_left = max(0.0, V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0))
+      if hold_left <= 0.0:
+        self.held = True
+        return False
+
+      model_output = self.client.infer_end(frame.seq, hold=hold_left)
+      if model_output is None:
+        self.held = True
+        return False
+
+      finished = time.perf_counter()
+      self.held = False
+      self.behind = None
+      self.trips.record(finished - frame.t0, self.client.last_timings[2])
+      # Parse as well as finite-check the exact output before it can count
+      # toward an automatic authority recovery.
+      self._outputs(model_output)
+      return True
+
   def build(client, spec):
     validate_spec(spec)
     return V2JetlinkModelState(
@@ -162,11 +202,210 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       event=cloudlog.event,
     )
 
+  class V2RecoveringJoiningModelState(JoiningModelState):
+    """CTM-specific hot recovery while resident QCOM retains authority.
+
+    Initial CTM activation keeps Zoompilot's existing disengaged swap/proving
+    contract. Only after CTM has already produced an authoritative frame in
+    this modeld session may a later reconnect shadow-prove while OP remains
+    engaged. The controlling output stays QCOM until a full consecutive proof
+    window has completed.
+    """
+
+    def __init__(self, *args, recovery_engaged=None, **kwargs):
+      self._v2_recovery_engaged = recovery_engaged
+      self._v2_ever_active = False
+      self._v2_shadow = None
+      self._v2_shadow_frames = 0
+      self._v2_shadow_good = 0
+      self._v2_shadow_post_settle_holds = 0
+      self._v2_shadow_ready = False
+      super().__init__(*args, **kwargs)
+
+    def _run_big(self, bufs, transforms, inputs, after_enqueue):
+      result = super()._run_big(bufs, transforms, inputs, after_enqueue)
+      if self._active is not self._small and not self._loading:
+        self._v2_ever_active = True
+      return result
+
+    def _v2_engaged_and_fresh(self) -> bool:
+      if not self._v2_ever_active or not self._in_control or self._v2_recovery_engaged is None:
+        return False
+      try:
+        return bool(self._v2_recovery_engaged())
+      except Exception:
+        return False
+
+    def _v2_start_shadow(self) -> None:
+      if self._v2_shadow is not None or self._joined is None:
+        return
+
+      with self._lock:
+        joined, self._joined = self._joined, None
+        if joined is not None:
+          self._available = False
+      if joined is None:
+        return
+
+      client, spec = joined
+      try:
+        shadow = self._build(client, spec)
+        shadow.lat_delay = getattr(self._small, "lat_delay", shadow.lat_delay)
+      except Exception:
+        self._log.exception("xnor-jetlink-v2: recovery shadow build failed; staying on resident QCOM")
+        with self._lock:
+          self._retired = (client, LOST)
+        self._back_off()
+        return
+
+      self._v2_shadow = shadow
+      self._v2_shadow_frames = 0
+      self._v2_shadow_good = 0
+      self._v2_shadow_post_settle_holds = 0
+      self._v2_shadow_ready = False
+      self._log.warning(
+        "xnor-jetlink-v2: reconnect landed while engaged; QCOM retains authority while CTM V2 shadow-proves"
+      )
+
+    def _v2_fail_shadow(self, why: str, message: str) -> None:
+      shadow, self._v2_shadow = self._v2_shadow, None
+      self._v2_shadow_ready = False
+      self._v2_shadow_frames = 0
+      self._v2_shadow_good = 0
+      self._v2_shadow_post_settle_holds = 0
+      if shadow is None:
+        return
+      self._log.warning("xnor-jetlink-v2: recovery shadow rejected (%s); QCOM remains authoritative", message)
+      with self._lock:
+        self._retired = (shadow, why)
+      self._back_off()
+
+    def _v2_promote_shadow(self, *, proved: bool) -> None:
+      big, self._v2_shadow = self._v2_shadow, None
+      if big is None:
+        return
+
+      self._v2_shadow_ready = False
+      self._big = big
+      self._joined_at = time.monotonic()
+      self._active = big
+      self._handovers += 1
+      self._loading = not proved
+
+      if proved:
+        # The previous shadow frame was fresh and parsed; the first
+        # authoritative frame therefore continues an already-warm remote
+        # history instead of starting with RESET_QUEUES.
+        self._output_at = time.monotonic()
+        self._announce = True
+        self._record.set()
+        self._rejoin.set()
+        self._log.warning(
+          "xnor-jetlink-v2: %d fresh shadow frames passed; CTM V2 authority recovered automatically",
+          V2_RECOVERY_PROVE_FRAMES,
+        )
+      else:
+        self._log.warning(
+          "xnor-jetlink-v2: control released during recovery; handing CTM V2 to normal off-control proving"
+        )
+
+    def _v2_run_shadow(self, bufs, transforms, inputs, after_enqueue):
+      shadow = self._v2_shadow
+      if shadow is None:
+        return self._small.run(bufs, transforms, inputs, after_enqueue)
+
+      # Jetlink mutates desire_pulse in-place. Keep the authoritative local
+      # inputs pristine while giving the shadow the same scalar state.
+      shadow_inputs = {
+        key: value.copy() if hasattr(value, "copy") else value
+        for key, value in inputs.items()
+      }
+
+      try:
+        shadow.prepare(bufs, transforms, shadow_inputs)
+        shadow.send(False)
+      except Exception as exc:
+        why = BAD_OUTPUT if isinstance(exc, NotFinite) else LOST
+        self._v2_fail_shadow(why, f"prepare/send: {exc}")
+        return self._small.run(bufs, transforms, inputs, after_enqueue)
+
+      # Local QCOM is the only controlling model throughout recovery proof.
+      result = self._small.run(bufs, transforms, inputs, after_enqueue)
+
+      try:
+        fresh = shadow.shadow_finish()
+      except Exception as exc:
+        why = BAD_OUTPUT if isinstance(exc, NotFinite) else LOST
+        self._v2_fail_shadow(why, f"finish: {exc}")
+        return result
+
+      self._v2_shadow_frames += 1
+      if fresh:
+        self._v2_shadow_good += 1
+        if self._v2_shadow_good >= V2_RECOVERY_PROVE_FRAMES:
+          # Defer the actual model switch until the next run(). This frame's
+          # returned output is still QCOM, so modeld's action face and
+          # modelV2.big cannot disagree with the output producer.
+          self._v2_shadow_ready = True
+      else:
+        if self._v2_shadow_frames > SETTLING_FRAMES:
+          self._v2_shadow_good = 0
+          self._v2_shadow_post_settle_holds += 1
+          if self._v2_shadow_post_settle_holds > V2_RECOVERY_MAX_POST_SETTLE_HOLDS:
+            self._v2_fail_shadow(BEHIND, "late recovery frames")
+      return result
+
+    def run(self, bufs, transforms, inputs, after_enqueue=None):
+      # Refresh the same fail-closed control state the base joiner uses before
+      # deciding whether an engaged recovery proof is permitted.
+      if self._ask_in_control is not None:
+        self.in_control = self._ask_in_control()
+
+      if self._active is not self._small:
+        return super().run(bufs, transforms, inputs, after_enqueue)
+
+      # A proved shadow switches only on the next model frame, so the output
+      # producer and action semantics always change together.
+      if self._v2_shadow_ready:
+        if self._v2_engaged_and_fresh():
+          self._v2_promote_shadow(proved=True)
+          return super().run(bufs, transforms, inputs, after_enqueue)
+        if not self._in_control:
+          self._v2_promote_shadow(proved=False)
+          return super().run(bufs, transforms, inputs, after_enqueue)
+
+      if self._v2_shadow is not None:
+        if self._v2_engaged_and_fresh():
+          return self._v2_run_shadow(bufs, transforms, inputs, after_enqueue)
+        if not self._in_control:
+          self._v2_promote_shadow(proved=False)
+          return super().run(bufs, transforms, inputs, after_enqueue)
+        # Stale/invalid control state is conservative in_control=True: do not
+        # shadow-prove or promote until fresh messages return.
+        return self._small.run(bufs, transforms, inputs, after_enqueue)
+
+      if self._v2_engaged_and_fresh() and self._joined is not None:
+        self._v2_start_shadow()
+        if self._v2_shadow is not None:
+          return self._v2_run_shadow(bufs, transforms, inputs, after_enqueue)
+
+      return super().run(bufs, transforms, inputs, after_enqueue)
+
+    def close(self) -> None:
+      shadow, self._v2_shadow = self._v2_shadow, None
+      if shadow is not None:
+        try:
+          shadow.close()
+        except Exception:
+          self._log.exception("xnor-jetlink-v2: closing recovery shadow")
+      super().close()
+
+
   cloudlog.warning(
     "xnor-jetlink-v2: exact CTM V2 authority candidate staged with %.0f ms hold budget; resident stock model retained as fallback",
     V2_HOLD_FRAME_S * 1e3,
   )
-  return JoiningModelState(
+  return V2RecoveringJoiningModelState(
     _Small(small_model, normalize_stock_views=True),
     connect,
     build,
@@ -174,5 +413,6 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     progress=_Progress(),
     log=cloudlog,
     in_control=_Control.in_control,
+    recovery_engaged=_Control.engaged,
     name=lambda sha: "Cinque Terre V2 / Tensor G6 (Jetlink)",
   )
