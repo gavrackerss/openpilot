@@ -138,6 +138,18 @@ class VCruiseHelper:
 
     initial = V_CRUISE_INITIAL_EXPERIMENTAL_MODE if experimental_mode else V_CRUISE_INITIAL
 
+    # XNOR Tesla OP-long parity: Experimental's 105 kph value is a minimum
+    # initialization floor, not a motorway ceiling. When Tesla has a valid
+    # cluster set speed, seed independent OP vCruise from that driver target
+    # so engaging at 55-60 mph with Tesla set to 70 mph does not pin OP around
+    # 65.2 mph until a separate OP cruise-button event happens.
+    if self.CP.brand == "tesla" and self.CP.openpilotLongitudinalControl:
+      cluster_ms = float(getattr(CS.cruiseState, "speedCluster", 0.0) or 0.0)
+      stock_ms = float(getattr(CS.cruiseState, "speed", 0.0) or 0.0)
+      tesla_set_ms = cluster_ms if math.isfinite(cluster_ms) and cluster_ms > 0.0 else stock_ms
+      if math.isfinite(tesla_set_ms) and tesla_set_ms > 0.0:
+        initial = max(initial, tesla_set_ms * CV.MS_TO_KPH)
+
     if any(b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents) and self.v_cruise_initialized:
       self.v_cruise_kph = self.v_cruise_kph_last
     else:
