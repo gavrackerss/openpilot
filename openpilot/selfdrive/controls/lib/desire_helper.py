@@ -101,7 +101,6 @@ class DesireHelper:
         # delay regardless of the Hybrid preference.
         auto_tap_latched = bool(
           self._xnor_alc_enabled
-          and not self._xnor_hybrid_native_ap
           and self._xnor_pre_lane_change_start_t is not None
         )
 
