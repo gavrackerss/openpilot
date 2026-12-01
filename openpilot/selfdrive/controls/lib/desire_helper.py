@@ -31,6 +31,9 @@ class DesireHelper:
     self._xnor_alc_delay_s = 2.0
     self._xnor_last_param_poll_t = -1e9
     self._xnor_pre_lane_change_start_t = None
+    # One automatic ALC command may cross exactly one lane. After a completed
+    # change, require both indicators to be fully off before another ALC can arm.
+    self._xnor_alc_rearm_required = False
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -62,13 +65,20 @@ class DesireHelper:
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
 
+    # A completed automatic lane change is one-shot. Do not let a held or
+    # virtual Tesla blinker immediately re-arm a second lane change; only a
+    # fully released indicator clears the latch for a fresh command.
+    if self._xnor_alc_rearm_required and not one_blinker:
+      self._xnor_alc_rearm_required = False
+
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
       self._xnor_pre_lane_change_start_t = None
     else:
-      if self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
+      if (self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker
+          and not self._xnor_alc_rearm_required and not below_lane_change_speed):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
         self._xnor_pre_lane_change_start_t = time.monotonic()
@@ -119,7 +129,15 @@ class DesireHelper:
 
         if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker:
+          if self._xnor_alc_enabled:
+            # Automatic ALC is one command -> one lane. Even if Tesla's
+            # physical/virtual blinker is still visible, end the maneuver and
+            # wait for a full indicator release before accepting another one.
+            self.lane_change_state = LaneChangeState.off
+            self.lane_change_direction = LaneChangeDirection.none
+            self._xnor_pre_lane_change_start_t = None
+            self._xnor_alc_rearm_required = True
+          elif one_blinker:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
             self._xnor_pre_lane_change_start_t = time.monotonic()
