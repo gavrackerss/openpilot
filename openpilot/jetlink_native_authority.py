@@ -214,7 +214,7 @@ class NativeModeldWarp:
 def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock'):
   """Stage a native Jetlink model; Zoompilot owns all swaps and demotions."""
   from openpilot.jetlink_authority import (_Small, _Control, _Progress,
-                                             _reset_small, discover_phone,
+                                             _prepare_small_reset, _reset_small, discover_phone,
                                              PORT, MODEL_SHA, MODEL_NBYTES)
   from openpilot.common.swaglog import cloudlog
   from jetlink.client import JetlinkClient
@@ -225,6 +225,7 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
   # Stock is the only runner whose modeld interface has been checked here.
   if runner != 'stock':
     raise RuntimeError(f'Native LS2 adapter not qualified for local runner {runner!r}')
+  _prepare_small_reset(small_model)
   stock = Stock()
   face = stock.model_face()
   # Match Zoompilot/Clarity's architecture: preprocessing stays on the comma
