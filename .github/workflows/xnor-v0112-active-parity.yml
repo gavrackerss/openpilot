@@ -11,6 +11,7 @@ on:
       - 'openpilot/selfdrive/controls/lib/desire_helper.py'
       - 'openpilot/selfdrive/controls/lib/longcontrol.py'
       - 'openpilot/selfdrive/controls/lib/longitudinal_planner.py'
+      - 'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py'
       - 'openpilot/selfdrive/car/cruise.py'
       - 'openpilot/selfdrive/ui/onroad/hud_renderer.py'
       - 'openpilot/selfdrive/ui/onroad/manual_speed_limit.py'
@@ -20,6 +21,7 @@ on:
       - 'tests/test_xnor_v0112_native_pedal_inhibit.py'
       - 'tests/test_xnor_v0112_hybrid_steering_alerts.py'
       - 'tests/test_xnor_v0112_nonhybrid_alc.py'
+      - 'tests/test_xnor_v0112_follow_distance.py'
       - '.github/workflows/xnor-v0112-active-parity.yml'
   workflow_dispatch:
 
@@ -82,6 +84,8 @@ jobs:
         run: scons
       - name: Run restored non-Hybrid ALC regression
         run: PYTHONPATH="$PWD" python3 tests/test_xnor_v0112_nonhybrid_alc.py -v
+      - name: Run restored Tesla follow-distance regression
+        run: PYTHONPATH="$PWD" python3 tests/test_xnor_v0112_follow_distance.py -v
       - name: Run unit tests
         env:
           RAYLIB_BACKEND: headless
