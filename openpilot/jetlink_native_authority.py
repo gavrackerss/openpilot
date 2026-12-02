@@ -17,10 +17,11 @@ treating a model/runtime combination as qualified vehicle authority.
 """
 from __future__ import annotations
 
+import errno
 import socket
 from typing import Any
 
-VERSION = '5.9.4-r1-native-modeld-warp-parity'
+VERSION = '5.9.4-r2-fast-fallback-reset'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
@@ -88,7 +89,31 @@ def _pixel_transport(host: str, port: int):
         pieces.append([bytes(group[0]), *group[1:]])
       try:
         sent, _calls = udp_sendmmsg(udp, pieces)
-      except (OSError, RuntimeError, ValueError) as exc:
+      except OSError as exc:
+        # The real-road failure at 355 s was a one-off EINVAL from sendmmsg
+        # while the connected USB UDP socket remained present. Preserve the
+        # exact datagrams and retry only that syscall-specific failure with
+        # ordinary sendmsg. A genuine socket/link error still fails closed.
+        if exc.errno != errno.EINVAL:
+          raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
+        try:
+          sent = 0
+          for group in pieces:
+            expected = sum(memoryview(part).nbytes for part in group)
+            actual = udp.sendmsg(group, [], socket.MSG_DONTWAIT)
+            if actual != expected:
+              raise OSError(errno.EIO, f'short serial USB UDP datagram: {actual}/{expected}')
+            sent += 1
+        except OSError as retry_exc:
+          raise LinkError(
+            f'Pixel USB datagram upload failed: sendmmsg EINVAL; serial retry failed: {retry_exc}'
+          ) from retry_exc
+        from openpilot.common.swaglog import cloudlog
+        cloudlog.warning(
+          "xnor-jetlink: sendmmsg EINVAL recovered by serial USB UDP retry (%d datagrams)",
+          sent,
+        )
+      except (RuntimeError, ValueError) as exc:
         raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
       if sent != len(pieces):
         raise LinkError(f'Partial Pixel datagram batch: {sent}/{len(pieces)}')
@@ -214,7 +239,7 @@ class NativeModeldWarp:
 def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock'):
   """Stage a native Jetlink model; Zoompilot owns all swaps and demotions."""
   from openpilot.jetlink_authority import (_Small, _Control, _Progress,
-                                             _reset_small, discover_phone,
+                                             _prepare_small_reset, _reset_small, discover_phone,
                                              PORT, MODEL_SHA, MODEL_NBYTES)
   from openpilot.common.swaglog import cloudlog
   from jetlink.client import JetlinkClient
@@ -225,6 +250,7 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
   # Stock is the only runner whose modeld interface has been checked here.
   if runner != 'stock':
     raise RuntimeError(f'Native LS2 adapter not qualified for local runner {runner!r}')
+  _prepare_small_reset(small_model)
   stock = Stock()
   face = stock.model_face()
   # Match Zoompilot/Clarity's architecture: preprocessing stays on the comma

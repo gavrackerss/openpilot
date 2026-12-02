@@ -49,7 +49,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     JetlinkModelState,
   )
   from openpilot.common.swaglog import cloudlog
-  from openpilot.jetlink_authority import _Small, _Control, _Progress, _reset_small
+  from openpilot.jetlink_authority import _Small, _Control, _Progress, _prepare_small_reset, _reset_small
   from openpilot.jetlink_native_authority import (
     JETLINK_FRAME_FAILURE_S,
     PIXEL_SERVER_TIMEOUT_S,
@@ -68,6 +68,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
   if runner != "stock":
     raise RuntimeError(f"CTM V2 authority is not qualified for local runner {runner!r}")
 
+  _prepare_small_reset(small_model)
   face = _clarity_v2_model_face()
   warp = NativeModeldWarp(small_model)
 

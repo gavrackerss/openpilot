@@ -37,7 +37,9 @@ jobs:
       - name: Run passive compatibility contract
         run: python3 tests/test_xnor_v0112_jetlink_contract.py -v
       - name: Run live 0.11.1 parity contract
-        run: python3 tests/test_xnor_v0112_jetlink_live_parity.py -v
+        run: |
+          python3 tests/test_xnor_v0112_jetlink_live_parity.py -v
+          python3 tests/test_xnor_v0112_jetlink_fast_reset.py -v
       - name: Run Zoompilot/Clarity real-road parity contract
         run: python3 tests/test_ls2_zoompilot_parity.py -v
       - name: Run exact CTM V2 authority contract
