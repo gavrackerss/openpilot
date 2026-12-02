@@ -48,7 +48,7 @@ class JetlinkLiveParity(unittest.TestCase):
   def test_native_udp_einval_has_bounded_serial_retry(self):
     native = (ROOT / "openpilot/jetlink_native_authority.py").read_text()
     self.assertIn("if exc.errno != errno.EINVAL:", native)
-    self.assertIn("actual = udp.sendmsg(group)", native)
+    self.assertIn("actual = udp.sendmsg(group, [], socket.MSG_DONTWAIT)", native)
     self.assertIn("sendmmsg EINVAL recovered by serial USB UDP retry", native)
     self.assertIn("serial retry failed", native)
 
