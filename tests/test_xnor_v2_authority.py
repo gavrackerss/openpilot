@@ -147,6 +147,7 @@ class V2AuthorityContract(unittest.TestCase):
     self.assertIn("self._v2_shadow_ready = True", native)
     self.assertIn("self._v2_promote_shadow(proved=True)", native)
     self.assertIn("return V2RecoveringJoiningModelState(", native)
+    self.assertIn("_prepare_small_reset(small_model)", native)
 
     # Recovery must distinguish a genuinely engaged/fresh control state from
     # the base joiner's fail-closed in_control=True result on stale messages.
