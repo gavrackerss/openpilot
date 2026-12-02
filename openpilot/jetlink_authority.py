@@ -349,6 +349,7 @@ class _Control:
 
 _SMALL_RESET_QUEUES = ("img_q", "big_img_q", "feat_q", "desire_q")
 _SMALL_RESET_CACHE = "_xnor_jetlink_fast_reset"
+_FAST_RESET_BUDGET_MS = 50.0
 
 
 def _prepare_small_reset(small):
@@ -404,6 +405,7 @@ def _reset_small(small):
     if not prepared:
       raise RuntimeError("Fast 0.11.2 fallback reset was not prepared before Jetlink authority")
 
+    started = time.perf_counter()
     for array in small.npy.values():
       array.fill(0)
     for name in _SMALL_RESET_QUEUES:
@@ -418,6 +420,16 @@ def _reset_small(small):
       small.full_frames.clear()
     if hasattr(small, "_blob_cache"):
       small._blob_cache.clear()
+
+    elapsed_ms = (time.perf_counter() - started) * 1e3
+    if elapsed_ms > _FAST_RESET_BUDGET_MS:
+      cloudlog.error(
+        "xnor-jetlink: QCOM fallback reset exceeded %.0f ms budget: %.1f ms",
+        _FAST_RESET_BUDGET_MS,
+        elapsed_ms,
+      )
+    else:
+      cloudlog.warning("xnor-jetlink: QCOM fallback reset %.1f ms", elapsed_ms)
     return
 
   # Exact final 0.11.1 reset path.
