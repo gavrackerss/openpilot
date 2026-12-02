@@ -100,7 +100,7 @@ def _pixel_transport(host: str, port: int):
           sent = 0
           for group in pieces:
             expected = sum(memoryview(part).nbytes for part in group)
-            actual = udp.sendmsg(group)
+            actual = udp.sendmsg(group, [], socket.MSG_DONTWAIT)
             if actual != expected:
               raise OSError(errno.EIO, f'short serial USB UDP datagram: {actual}/{expected}')
             sent += 1
