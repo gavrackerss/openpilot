@@ -347,27 +347,72 @@ class _Control:
       return False
 
 
-def _reset_small(small):
-  """Zero the resident local model history in-place before LS2 fallback.
+_SMALL_RESET_QUEUES = ("img_q", "big_img_q", "feat_q", "desire_q")
+_SMALL_RESET_CACHE = "_xnor_jetlink_fast_reset"
 
-  0.11.2 stores recurrent queues in input_queues/npy instead of the final
-  0.11.1 img_queues/numpy_inputs/full_input_queues layout. Do not rebuild the
-  model or replace queue Tensor objects on the realtime fallback frame.
+
+def _prepare_small_reset(small):
+  """Prepare a bounded, allocation-free 0.11.2 QCOM history reset.
+
+  The resident QCOM model is idle while remote Jetlink authority is active.
+  Its recurrent queue buffers are already realized and QCOM's allocator exposes
+  those allocations as CPU-mapped memory. Cache zero-copy byte views and zero
+  payloads before authority can be handed to the remote model, so an emergency
+  demotion never builds/realizes Tinygrad assignment graphs on modeld's frame
+  thread.
+  """
+  if not (hasattr(small, "input_queues") and hasattr(small, "npy")):
+    return None
+
+  prepared = {}
+  zeros_by_size = {}
+  total = 0
+  for name in _SMALL_RESET_QUEUES:
+    tensor = small.input_queues.get(name)
+    if tensor is None:
+      raise RuntimeError(f"Local 0.11.2 history queue missing: {name}")
+    buf = tensor.uop.base.buffer
+    if buf is None or not buf.is_initialized():
+      raise RuntimeError(f"Local 0.11.2 history buffer not initialized: {name}")
+
+    # Pinned Tinygrad QCOM allocations are CPU mapped. no_sync=True is safe at
+    # this boundary because the resident model is not executing while Jetlink
+    # owns authority; the next local run happens only after reset completes.
+    view = buf.as_memoryview(force_zero_copy=True, no_sync=True).cast("B")
+    if view.readonly or view.nbytes != buf.nbytes:
+      raise RuntimeError(f"Local 0.11.2 history buffer is not writable zero-copy memory: {name}")
+
+    zeros = zeros_by_size.setdefault(view.nbytes, bytes(view.nbytes))
+    prepared[name] = (view, zeros)
+    total += view.nbytes
+
+  setattr(small, _SMALL_RESET_CACHE, prepared)
+  cloudlog.info("xnor-jetlink: prepared fast QCOM fallback reset for %d bytes", total)
+  return prepared
+
+
+def _reset_small(small):
+  """Zero resident local-model history before Jetlink fallback.
+
+  0.11.2 uses pre-prepared CPU mappings for the realized QCOM recurrent queues.
+  This preserves the exact queue Tensor objects and clean-history safety
+  boundary without invoking Tensor.assign(...).realize() on the realtime
+  fallback frame. Final 0.11.1 retains its original reset path below.
   """
   if hasattr(small, "input_queues") and hasattr(small, "npy"):
+    prepared = getattr(small, _SMALL_RESET_CACHE, None)
+    if not prepared:
+      raise RuntimeError("Fast 0.11.2 fallback reset was not prepared before Jetlink authority")
+
     for array in small.npy.values():
       array.fill(0)
-    for name in ("img_q", "big_img_q", "feat_q", "desire_q"):
-      tensor = small.input_queues.get(name)
-      if tensor is None:
-        continue
-      buf = tensor.uop.base.buffer
-      if buf is None or not buf.is_initialized():
-        raise RuntimeError(f"Local 0.11.2 history buffer not initialized: {name}")
-      # tinygrad at this checkout exposes Buffer.copy_from(), not the older
-      # Buffer.copyin() helper. Keep the Tensor object/queue identity intact
-      # and zero the realized storage through Tensor.assign().
-      tensor.assign(0).realize()
+    for name in _SMALL_RESET_QUEUES:
+      try:
+        view, zeros = prepared[name]
+      except KeyError as exc:
+        raise RuntimeError(f"Fast 0.11.2 fallback reset missing queue: {name}") from exc
+      view[:] = zeros
+
     small.prev_desire.fill(0)
     if hasattr(small, "full_frames"):
       small.full_frames.clear()
