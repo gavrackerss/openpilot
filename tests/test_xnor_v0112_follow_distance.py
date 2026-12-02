@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Regression tests for final-0.11.1 Tesla follow-distance parity."""
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
@@ -31,6 +32,11 @@ class TeslaFollowDistanceParity(unittest.TestCase):
           get_T_FOLLOW(log.LongitudinalPersonality.standard),
           places=7,
         )
+
+  def test_planner_only_passes_carstate_for_tesla(self):
+    planner = (Path(__file__).resolve().parents[1] / "openpilot/selfdrive/controls/lib/longitudinal_planner.py").read_text()
+    self.assertIn('tesla_follow_carstate = sm[\'carState\'] if self.CP.brand == "tesla" else None', planner)
+    self.assertIn("carstate=tesla_follow_carstate", planner)
 
   def test_invalid_value_falls_back_to_native_personality(self):
     carstate = SimpleNamespace(followDistanceS="not-a-number")
