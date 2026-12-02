@@ -135,6 +135,55 @@ class AutomaticLaneChangeAllModes(unittest.TestCase):
       self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
       self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
 
+  def test_completed_alc_requires_indicator_release_before_another_lane(self):
+    dh = DesireHelper(params=FakeParams(enable_alc=True, alc_delay=0.5, hybrid=True))
+
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
+      monotonic.return_value = 0.0
+      dh.update(car_state(left=True, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+
+      monotonic.return_value = 0.51
+      dh.update(car_state(left=True, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+
+      # Complete the first lane while the Tesla/virtual blinker is still held.
+      dh.lane_change_timer = 0.5
+      monotonic.return_value = 0.6
+      dh.update(car_state(left=True, right=False), True, 0.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.off)
+      self.assertTrue(dh._xnor_alc_rearm_required)
+
+      # A held blinker must never arm a second lane change.
+      monotonic.return_value = 1.2
+      dh.update(car_state(left=True, right=False), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.off)
+
+      # Full release clears the one-shot latch; a fresh indicator can arm again.
+      monotonic.return_value = 1.3
+      dh.update(car_state(left=False, right=False), True, 1.0)
+      self.assertFalse(dh._xnor_alc_rearm_required)
+
+      monotonic.return_value = 1.4
+      dh.update(car_state(left=False, right=True), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+      self.assertEqual(dh.lane_change_direction, LaneChangeDirection.right)
+
+  def test_disabled_alc_retains_stock_held_blinker_reentry(self):
+    dh = DesireHelper(params=FakeParams(enable_alc=False, alc_delay=0.5, hybrid=False))
+
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.time.monotonic") as monotonic:
+      monotonic.return_value = 0.0
+      dh.update(car_state(left=True, right=False), True, 1.0)
+      dh.update(car_state(left=True, right=False, steering_pressed=True, steering_torque=2.0), True, 1.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+
+      dh.lane_change_timer = 0.5
+      monotonic.return_value = 0.6
+      dh.update(car_state(left=True, right=False), True, 0.0)
+      self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)
+      self.assertFalse(dh._xnor_alc_rearm_required)
+
   def test_disabled_alc_does_not_auto_start(self):
     dh = DesireHelper(params=FakeParams(enable_alc=False, alc_delay=0.1, hybrid=False))
 

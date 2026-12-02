@@ -101,6 +101,30 @@ class ActiveParityContract(unittest.TestCase):
     self.assertIn("BTN_DOWN2", manual)
     self.assertIn("BTN_DOWN1", manual)
 
+  def test_0111_v202_v231_card_bridge_is_restored(self):
+    card = (ROOT / "openpilot/selfdrive/car/card.py").read_text()
+
+    # 0.11.1 V202/V231 contract: VCruiseHelper keeps the driver's base speed,
+    # while a fresh V229/LONG posted-limit target becomes the published planner
+    # ceiling. This is what made 40/50/60/70 transitions bidirectional without
+    # permanently collapsing the base set speed while following a lead.
+    for marker in (
+      "base_kph = float(self.v_cruise_helper.v_cruise_kph)",
+      "self.CI.CS._xnor_op_base_set_speed_ms",
+      'v229_owner = bool(getattr(getattr(self.CI, "CC", None), "_v229_owner_now", False))',
+      '"v231_setsync_target_ms"',
+      '"v231_setsync_mono_ms"',
+      "0 <= now_ms - setsync_time <= 700",
+      "CS.vCruise = min(145.0, max(0.0, effective_kph))",
+      "CS.vCruiseCluster = CS.vCruise",
+    ):
+      self.assertIn(marker, card)
+
+    # Do not solve this by changing the global Experimental initial speed.
+    cruise = (ROOT / "openpilot/selfdrive/car/cruise.py").read_text()
+    self.assertIn("V_CRUISE_INITIAL_EXPERIMENTAL_MODE = 105", cruise)
+    self.assertNotIn("tesla_set_ms", cruise)
+
   def test_0111_hybrid_vcruise_and_legacy_di_contracts_are_restored(self):
     cruise = (ROOT / "openpilot/selfdrive/car/cruise.py").read_text()
     state = (ROOT / "opendbc_repo/opendbc/car/tesla/carstate.py").read_text()
