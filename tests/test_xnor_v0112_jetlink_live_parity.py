@@ -26,7 +26,7 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("AUTHORITY_ENABLED", authority)
     self.assertIn("LS2_AUTHORITY_QUALIFIED", authority)
     self.assertIn("'action': (2062, 2066)", authority)
-    self.assertIn("5.9.4-r1-native-modeld-warp-parity", native)
+    self.assertIn("5.9.4-r2-fast-fallback-reset", native)
     self.assertIn("JoiningModelState", native)
     self.assertIn("JetlinkModelState", native)
     self.assertIn("if msg_type == P.Msg.INFER_REQ and self.datagrams:", native)
@@ -38,9 +38,19 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn('hasattr(model, "input_queues")', authority)
     self.assertIn('hasattr(model, "npy")', authority)
     self.assertIn("value = self._model.run(bufs, transforms, inputs)", authority)
-    self.assertIn('for name in ("img_q", "big_img_q", "feat_q", "desire_q"):', authority)
-    self.assertIn("tensor.assign(0).realize()", authority)
+    self.assertIn('for name in _SMALL_RESET_QUEUES:', authority)
+    self.assertIn("def _prepare_small_reset(small):", authority)
+    self.assertIn('as_memoryview(force_zero_copy=True, no_sync=True)', authority)
+    self.assertIn("view[:] = zeros", authority)
+    self.assertNotIn("tensor.assign(0).realize()", authority)
     self.assertIn("from openpilot.cereal import messaging", authority)
+
+  def test_native_udp_einval_has_bounded_serial_retry(self):
+    native = (ROOT / "openpilot/jetlink_native_authority.py").read_text()
+    self.assertIn("if exc.errno != errno.EINVAL:", native)
+    self.assertIn("actual = udp.sendmsg(group)", native)
+    self.assertIn("sendmmsg EINVAL recovered by serial USB UDP retry", native)
+    self.assertIn("serial retry failed", native)
 
   def test_modeld_uses_active_model_face_for_ls2_action(self):
     modeld = (ROOT / "openpilot/selfdrive/modeld/modeld.py").read_text()
