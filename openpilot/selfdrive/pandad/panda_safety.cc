@@ -80,9 +80,9 @@ void PandaSafety::observePandaStates(bool is_onroad, bool engaged, const std::ve
 
   recovery_healthy_samples_++;
   if (recovery_healthy_samples_ >= SAFETY_RECOVERY_HEALTHY_SAMPLES) {
-    LOGW("Panda %d fail-safe condition cleared for %d consecutive samples; reapplying configured safety model %d param %u",
+    LOGW("Panda %d fail-safe condition cleared for %d consecutive samples; reapplying configured safety model %d param %d",
          affected_panda, recovery_healthy_samples_, (int)expected_safety_models_[affected_panda],
-         expected_safety_params_[affected_panda]);
+         (int)expected_safety_params_[affected_panda]);
     // Reuse the normal validated CarParams path on the next configureSafetyMode() call.
     // This restores the safety model only; controls_allowed remains false and the driver
     // must explicitly re-engage openpilot.
