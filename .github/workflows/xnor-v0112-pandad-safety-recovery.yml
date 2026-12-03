@@ -1,0 +1,13 @@
+name: XNOR v0.11.2 pandad safety recovery
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pandad-safety-recovery-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify heartbeat fail-safe recovery contract
+        run: python3 tests/test_xnor_v0112_pandad_safety_recovery.py
