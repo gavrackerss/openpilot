@@ -257,8 +257,9 @@ class JetlinkModelState:
     try:
       frame.seq = self.client.infer_begin(self.warp.output, self.packed, self._frame_id, reset=self._need_reset,
                                           want_state=frame.telemetry, skip_if_busy=self._can_hold)
-    except Exception:
-      self._log.warning("jetlink: frame %d send failed: %s", self._frame_id, getattr(self.client.t, 'last_send', {}))
+    except Exception as exc:
+      self._log.warning("jetlink: frame %d send failed: %s; transport=%s",
+                        self._frame_id, exc, getattr(self.client.t, 'last_send', {}))
       raise
     frame.sent = time.perf_counter()
     if frame.seq is not None:
