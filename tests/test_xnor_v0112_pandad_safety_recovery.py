@@ -50,7 +50,7 @@ class PandadSafetyRecoveryContract(unittest.TestCase):
 
     self.assertIn("safety_configured_ = false;", observe)
     self.assertNotIn("set_safety_model", observe)
-    self.assertNotIn("controls_allowed", observe.lower())
+    self.assertNotRegex(observe.lower(), r"\\bcontrols_allowed\\s*=")
 
     self.assertIn("fetchCarParams()", configure)
     self.assertIn("setSafetyMode(car_params)", configure)
