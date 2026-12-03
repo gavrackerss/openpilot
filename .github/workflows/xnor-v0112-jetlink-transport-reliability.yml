@@ -1,0 +1,16 @@
+name: XNOR v0.11.2 Jetlink USB transport reliability
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  jetlink-usb-transport:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify MTU-safe Pixel USB transport
+        run: |
+          python3 tests/test_xnor_v0112_jetlink_transport_reliability.py
+          python3 tests/test_xnor_v0112_jetlink_live_parity.py
+          python3 tests/test_xnor_v0112_jetlink_fast_reset.py
