@@ -1490,8 +1490,8 @@ def parse_args(argv=None):
                  help='Opt-in: save one LS2 output vector per N completed frames to NPZ for offline parity work (0=off)')
   p.add_argument('--udp-send-mode',choices=('sendmsg','sendmmsg'),default='sendmsg',
                  help='UDP upload: V5.2 sendmsg default, or opt-in Linux sendmmsg syscall batching A/B')
-  p.add_argument('--udp-payload-bytes',type=int,choices=(8192,16384,32768,65000),default=65000,
-                 help='Experimental UDP frame fragment size (8K/16K/32K/65K); 65K is unchanged V3 baseline')
+  p.add_argument('--udp-payload-bytes',type=int,choices=(1400,8192,16384,32768,65000),default=65000,
+                 help='Experimental UDP frame fragment size; 1400 is MTU-safe on usb0, 65K is unchanged V3 baseline')
   p.add_argument('--progress-seconds',type=float,default=5.,
                  help='Progress print interval in seconds (0 disables, default 5)')
   p.add_argument('--pipeline-depth',type=int,choices=(0,2,3),default=0,
