@@ -23,16 +23,18 @@ import socket
 import time
 from typing import Any
 
-VERSION = '5.9.5-mtu-safe-usb-udp'
+VERSION = '5.9.6-balanced-usb-udp'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
 
-# Keep each Pixel inference UDP packet below usb0's normal 1500-byte IPv4 MTU:
-# 1400 Jetlink stream bytes + 20-byte JFRM header + 8-byte UDP + 20-byte IPv4
-# = 1448 bytes. This avoids kernel IP fragmentation/reassembly entirely.
-PIXEL_UDP_STREAM_PAYLOAD = 1400
-PIXEL_UDP_IPV4_WIRE_BYTES = PIXEL_UDP_STREAM_PAYLOAD + 20 + 8 + 20
+# The 65 KB baseline produces only ~7 userspace datagrams but each depends on
+# roughly 45 IPv4 fragments at MTU 1500. The 1400-byte experiment removed IP
+# fragmentation but increased Android userspace receive/reassembly work to
+# ~281 datagrams per inference frame and regressed to no completed frames.
+# 8 KB is the bounded-fragment compromise already supported by the parked
+# benchmark: ~48 userspace datagrams per frame, ~6 IPv4 fragments each.
+PIXEL_UDP_STREAM_PAYLOAD = 8192
 
 
 @functools.lru_cache(maxsize=8)
@@ -78,28 +80,9 @@ def _pixel_transport(host: str, port: int):
     def __init__(self, sock):
       super().__init__(sock)
       self.last_send = {}
-      self._pixel_pmtud = False
 
     def on_the_cable(self):
       # Caller checked the current route is usb0. This is a tether, not WiFi.
-      return True
-
-    def use_datagrams(self, port: int, token: int) -> bool:
-      ok = super().use_datagrams(port, token)
-      if not ok or self._udp is None:
-        return ok
-
-      # Fragmentation must never be required for the production Pixel path.
-      # Linux exposes these constants inconsistently through Python, so use the
-      # stable Linux numeric values only on this Linux-only USB transport.
-      udp, _ = self._udp
-      try:
-        udp.setsockopt(socket.IPPROTO_IP,
-                       getattr(socket, 'IP_MTU_DISCOVER', 10),
-                       getattr(socket, 'IP_PMTUDISC_DO', 2))
-        self._pixel_pmtud = True
-      except OSError:
-        self._pixel_pmtud = False
       return True
 
     def link_info(self):
@@ -126,11 +109,11 @@ def _pixel_transport(host: str, port: int):
         raise LinkError('Pixel UDP not negotiated')
       udp, token = self._udp
 
-      # The stock Jetlink UDP transport uses ~65 KB UDP datagrams. usb0 has a
-      # 1500-byte MTU, so those are fragmented into dozens of IPv4 fragments.
-      # Pixel's reassembler already keys pieces by token/seq/offset/total, so
-      # use many MTU-safe application datagrams instead of relying on IP
-      # fragmentation. sendmmsg keeps the whole frame to one syscall batch.
+      # Bound fragmentation without overwhelming Android's UDP userspace.
+      # 65 KB pieces require ~45 IPv4 fragments each; 1400-byte pieces caused
+      # ~281 UDP receives per inference frame and regressed to no completed
+      # frames. 8 KB keeps application datagram count moderate while reducing
+      # the fragment fan-out of each individual UDP datagram to ~6.
       bufs = self._frame(msg_type, seq, parts, flags)
       total = sum(part.nbytes for part in bufs)
       pieces = []
@@ -144,8 +127,6 @@ def _pixel_transport(host: str, port: int):
         'stream_bytes': total,
         'datagrams': len(pieces),
         'stream_payload': PIXEL_UDP_STREAM_PAYLOAD,
-        'max_ipv4_bytes': PIXEL_UDP_IPV4_WIRE_BYTES,
-        'pmtud': self._pixel_pmtud,
         'mode': 'sendmmsg',
       }
 
