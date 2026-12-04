@@ -18,35 +18,14 @@ treating a model/runtime combination as qualified vehicle authority.
 from __future__ import annotations
 
 import errno
-import functools
 import socket
 import time
 from typing import Any
 
-VERSION = '5.9.5-mtu-safe-usb-udp'
+VERSION = '5.9.6-restored-production-udp'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
-
-# Keep each Pixel inference UDP packet below usb0's normal 1500-byte IPv4 MTU:
-# 1400 Jetlink stream bytes + 20-byte JFRM header + 8-byte UDP + 20-byte IPv4
-# = 1448 bytes. This avoids kernel IP fragmentation/reassembly entirely.
-PIXEL_UDP_STREAM_PAYLOAD = 1400
-PIXEL_UDP_IPV4_WIRE_BYTES = PIXEL_UDP_STREAM_PAYLOAD + 20 + 8 + 20
-
-
-@functools.lru_cache(maxsize=8)
-def _pixel_datagram_pieces(total: int) -> tuple[tuple[int, int], ...]:
-  if total <= 0:
-    raise ValueError(f'Invalid Pixel UDP frame size: {total}')
-  pieces = []
-  offset = 0
-  while offset < total:
-    size = min(PIXEL_UDP_STREAM_PAYLOAD, total - offset)
-    pieces.append((offset, size))
-    offset += size
-  return tuple(pieces)
-
 
 def _model_spec_checks(spec: Any) -> None:
   """Use the existing V5.9.2 manifest validation, plus native client byte sizes."""
@@ -70,36 +49,17 @@ def _pixel_transport(host: str, port: int):
   Route verification is repeated by the connector BEFORE constructing this.
   """
   from jetlink import protocol as P
-  from jetlink.transport.tcp import TcpTransport
-  from jetlink.transport.base import LinkError, advance, take
+  from jetlink.transport.tcp import TcpTransport, datagrams
+  from jetlink.transport.base import LinkError
   from openpilot.jetlink_shadow_bench import udp_sendmmsg
 
   class PixelUsbTransport(TcpTransport):
     def __init__(self, sock):
       super().__init__(sock)
       self.last_send = {}
-      self._pixel_pmtud = False
 
     def on_the_cable(self):
       # Caller checked the current route is usb0. This is a tether, not WiFi.
-      return True
-
-    def use_datagrams(self, port: int, token: int) -> bool:
-      ok = super().use_datagrams(port, token)
-      if not ok or self._udp is None:
-        return ok
-
-      # Fragmentation must never be required for the production Pixel path.
-      # Linux exposes these constants inconsistently through Python, so use the
-      # stable Linux numeric values only on this Linux-only USB transport.
-      udp, _ = self._udp
-      try:
-        udp.setsockopt(socket.IPPROTO_IP,
-                       getattr(socket, 'IP_MTU_DISCOVER', 10),
-                       getattr(socket, 'IP_PMTUDISC_DO', 2))
-        self._pixel_pmtud = True
-      except OSError:
-        self._pixel_pmtud = False
       return True
 
     def link_info(self):
@@ -110,12 +70,9 @@ def _pixel_transport(host: str, port: int):
 
     def send(self, msg_type: int, seq: int, parts=(), flags: int = 0,
              timeout: float | None = None) -> None:
-      # The custom Pixel V5.8 server receives inference uploads over its
-      # negotiated UDP frame channel. The generic Jetlink client normally
-      # sends frame 1 over the control stream because there is no prior output
-      # to hold yet; that ~393 KB TCP send can block until the 200 ms model
-      # deadline and kill the first handover. Route every inference upload,
-      # including frame 1, through the already-negotiated USB datagram path.
+      # The custom Pixel server receives inference uploads over its negotiated
+      # UDP frame channel. Keep the proven Jetlink production packetisation:
+      # roughly seven equal application datagrams per ~393 KB inference frame.
       if msg_type == P.Msg.INFER_REQ and self.datagrams:
         self.send_datagrams(msg_type, seq, parts, flags)
         return
@@ -126,26 +83,22 @@ def _pixel_transport(host: str, port: int):
         raise LinkError('Pixel UDP not negotiated')
       udp, token = self._udp
 
-      # The stock Jetlink UDP transport uses ~65 KB UDP datagrams. usb0 has a
-      # 1500-byte MTU, so those are fragmented into dozens of IPv4 fragments.
-      # Pixel's reassembler already keys pieces by token/seq/offset/total, so
-      # use many MTU-safe application datagrams instead of relying on IP
-      # fragmentation. sendmmsg keeps the whole frame to one syscall batch.
-      bufs = self._frame(msg_type, seq, parts, flags)
-      total = sum(part.nbytes for part in bufs)
+      # Preserve the generic Jetlink piece layout used by the qualified Pixel
+      # server. The 1400-byte experiment created hundreds of socket datagrams
+      # per frame and can overrun the Android UDP receive queue before a frame
+      # is reconstructed. Smaller payloads remain available in the parked
+      # benchmark, but production returns to the proven ~7-piece layout.
       pieces = []
-      for offset, size in _pixel_datagram_pieces(total):
-        header = P.pack_datagram_header(token, seq, offset, total)
-        pieces.append([header, *take(advance(bufs, offset), size)])
+      for group in datagrams(self._frame(msg_type, seq, parts, flags), token, seq):
+        pieces.append([bytes(group[0]), *group[1:]])
 
+      total = sum(sum(memoryview(part).nbytes for part in group) - P.DATAGRAM_HEADER_SIZE
+                  for group in pieces)
       started = time.perf_counter()
       self.last_send = {
         'seq': seq,
         'stream_bytes': total,
         'datagrams': len(pieces),
-        'stream_payload': PIXEL_UDP_STREAM_PAYLOAD,
-        'max_ipv4_bytes': PIXEL_UDP_IPV4_WIRE_BYTES,
-        'pmtud': self._pixel_pmtud,
         'mode': 'sendmmsg',
       }
 
@@ -154,10 +107,7 @@ def _pixel_transport(host: str, port: int):
         self.last_send.update(sent=sent, calls=calls)
       except OSError as exc:
         self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno)
-        # The real-road failure at 355 s was a one-off EINVAL from sendmmsg
-        # while the connected USB UDP socket remained present. Preserve the
-        # exact datagrams and retry only that syscall-specific failure with
-        # ordinary sendmsg. A genuine socket/link error still fails closed.
+        # Preserve the proven one-off EINVAL recovery from PR #38.
         if exc.errno != errno.EINVAL:
           raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
         try:
