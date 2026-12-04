@@ -14,10 +14,8 @@ SPEC.loader.exec_module(native)
 
 
 class JetlinkUsbTransportReliability(unittest.TestCase):
-  def test_pixel_packets_fit_usb0_ipv4_mtu(self):
-    self.assertEqual(native.PIXEL_UDP_STREAM_PAYLOAD, 1400)
-    self.assertEqual(native.PIXEL_UDP_IPV4_WIRE_BYTES, 1448)
-    self.assertLessEqual(native.PIXEL_UDP_IPV4_WIRE_BYTES, 1500)
+  def test_pixel_uses_balanced_fragment_size(self):
+    self.assertEqual(native.PIXEL_UDP_STREAM_PAYLOAD, 8192)
 
   def test_full_ctm_upload_is_contiguous_and_one_sendmmsg_batch(self):
     # CTM/LS2 warped bytes are 2*6*128*256 = 393216 bytes, plus the
@@ -25,8 +23,8 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     total = 393216 + 32 + 8 + 48
     pieces = native._pixel_datagram_pieces(total)
 
-    self.assertGreater(len(pieces), 1)
-    self.assertLessEqual(len(pieces), 1024)
+    self.assertGreaterEqual(len(pieces), 40)
+    self.assertLessEqual(len(pieces), 64)
     self.assertEqual(pieces[0][0], 0)
 
     offset = 0
@@ -43,15 +41,14 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     with self.assertRaises(ValueError):
       native._pixel_datagram_pieces(0)
 
-  def test_live_sender_uses_mtu_chunks_pmtud_and_batch_telemetry(self):
+  def test_live_sender_uses_balanced_chunks_and_batch_telemetry(self):
     source = NATIVE_PATH.read_text()
     self.assertIn("_pixel_datagram_pieces(total)", source)
     self.assertIn("P.pack_datagram_header(token, seq, offset, total)", source)
-    self.assertIn("IP_MTU_DISCOVER", source)
-    self.assertIn("IP_PMTUDISC_DO", source)
+    self.assertNotIn("IP_MTU_DISCOVER", source)
+    self.assertNotIn("IP_PMTUDISC_DO", source)
     self.assertIn("udp_sendmmsg(udp, pieces)", source)
     self.assertIn("'stream_payload': PIXEL_UDP_STREAM_PAYLOAD", source)
-    self.assertIn("'max_ipv4_bytes': PIXEL_UDP_IPV4_WIRE_BYTES", source)
     self.assertIn("'send_ms'", source)
 
   def test_actual_link_error_is_logged_not_only_last_send_metadata(self):
