@@ -22,7 +22,7 @@ import socket
 import time
 from typing import Any
 
-VERSION = '5.9.6-restored-production-udp'
+VERSION = '5.9.7-pixel-send-telemetry'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
