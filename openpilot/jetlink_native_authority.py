@@ -57,6 +57,14 @@ def _pixel_transport(host: str, port: int):
     def __init__(self, sock):
       super().__init__(sock)
       self.last_send = {}
+      self.send_totals = {
+        'frames': 0,
+        'stream_bytes': 0,
+        'datagrams': 0,
+        'calls': 0,
+        'errors': 0,
+        'einval_retries': 0,
+      }
 
     def on_the_cable(self):
       # Caller checked the current route is usb0. This is a tether, not WiFi.
@@ -107,9 +115,11 @@ def _pixel_transport(host: str, port: int):
         self.last_send.update(sent=sent, calls=calls)
       except OSError as exc:
         self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno)
+        self.send_totals['errors'] += 1
         # Preserve the proven one-off EINVAL recovery from PR #38.
         if exc.errno != errno.EINVAL:
           raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
+        self.send_totals['einval_retries'] += 1
         try:
           sent = 0
           for group in pieces:
@@ -132,13 +142,20 @@ def _pixel_transport(host: str, port: int):
         )
       except (RuntimeError, ValueError) as exc:
         self.last_send.update(error=f'{type(exc).__name__}: {exc}')
+        self.send_totals['errors'] += 1
         raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
       finally:
         self.last_send['send_ms'] = round((time.perf_counter() - started) * 1e3, 3)
 
       if sent != len(pieces):
         self.last_send['error'] = f'partial batch {sent}/{len(pieces)}'
+        self.send_totals['errors'] += 1
         raise LinkError(f'Partial Pixel datagram batch: {sent}/{len(pieces)}')
+
+      self.send_totals['frames'] += 1
+      self.send_totals['stream_bytes'] += total
+      self.send_totals['datagrams'] += sent
+      self.send_totals['calls'] += self.last_send.get('calls', 0)
 
   return PixelUsbTransport.connect(host, port, timeout=3.0)
 
