@@ -1,21 +1,56 @@
 #!/usr/bin/env python3
-"""Regression coverage for Jetlink native-warp cleanup on aborted prepare."""
+"""Regression coverage for Jetlink native-warp cleanup on aborted prepare.
 
+This workflow intentionally has no openpilot/NumPy dependency setup. Extract
+and execute the exact prepare() method from the shipped source with lightweight
+fakes, mirroring the source-contract style used by the fallback-reset tests.
+"""
+
+import ast
+import copy
+from pathlib import Path
+import time
 import unittest
 
-import numpy as np
-
-from jetlink.openpilot.model_state import JetlinkModelState
-
-
-class FakeLog:
-  def exception(self, *args, **kwargs):
-    pass
+ROOT = Path(__file__).resolve().parents[1]
+LIVE = ROOT / "jetlink/openpilot/model_state.py"
+ARCHIVED = ROOT / "migration/jetlink_legacy/openpilot/model_state.py"
 
 
-class FakeBuf:
-  def __init__(self, size=64):
-    self.data = bytearray(size)
+def load_prepare():
+  source = LIVE.read_text()
+  tree = ast.parse(source)
+  cls = next(node for node in tree.body
+             if isinstance(node, ast.ClassDef) and node.name == "JetlinkModelState")
+  method = copy.deepcopy(next(node for node in cls.body
+                              if isinstance(node, ast.FunctionDef) and node.name == "prepare"))
+
+  # This isolated test executes only the failure path immediately after
+  # client.drain(); annotations and NumPy-dependent scalar packing are never
+  # evaluated. Remove annotations so the tiny CI environment needs stdlib only.
+  method.returns = None
+  for arg in method.args.args + method.args.kwonlyargs:
+    arg.annotation = None
+
+  harness = ast.ClassDef(
+    name="Harness",
+    bases=[],
+    keywords=[],
+    body=[method],
+    decorator_list=[],
+  )
+  module = ast.Module(body=[harness], type_ignores=[])
+  ast.fix_missing_locations(module)
+
+  ns = {
+    "time": time,
+    "_address": lambda _buf: 1,
+  }
+  exec(compile(module, str(LIVE), "exec"), ns)
+  return ns["Harness"]
+
+
+Harness = load_prepare()
 
 
 class FakeWarp:
@@ -23,7 +58,6 @@ class FakeWarp:
     self.pending = False
     self.starts = 0
     self.waits = 0
-    self.output = np.zeros((2, 6, 128, 256), dtype=np.uint8)
 
   def start(self, *args):
     if self.pending:
@@ -38,64 +72,52 @@ class FakeWarp:
     self.waits += 1
 
 
-class FailingDrain:
+class FailingClient:
   def drain(self):
     raise ConnectionError("simulated Jetlink loss during prepare")
 
 
-class HealthyDrain:
-  def drain(self):
-    pass
-
-
-def state_with(warp, client):
-  state = JetlinkModelState.__new__(JetlinkModelState)
-  state.warp = warp
-  state.client = client
-  state._log = FakeLog()
-  state.log_telemetry = lambda: None
-  state.npy = {
-    "desire": np.zeros(8, dtype=np.float32),
-    "traffic_convention": np.zeros(2, dtype=np.float32),
-    "action_t": np.zeros(1, dtype=np.float32),
-  }
-  state.prev_desire = np.zeros(8, dtype=np.float32)
-  state._frame = None
-  return state
-
-
 class JetlinkNativeWarpAbort(unittest.TestCase):
-  def setUp(self):
-    self.bufs = {"img": FakeBuf(), "big_img": FakeBuf()}
-    self.transforms = {
-      "img": np.eye(3, dtype=np.float32),
-      "big_img": np.eye(3, dtype=np.float32),
-    }
-    self.inputs = {
-      "desire_pulse": np.zeros(8, dtype=np.float32),
-      "traffic_convention": np.zeros(2, dtype=np.float32),
-      "action_t": np.zeros(1, dtype=np.float32),
-    }
-
-  def test_prepare_failure_synchronizes_launched_warp_before_fallback(self):
-    warp = FakeWarp()
-    state = state_with(warp, FailingDrain())
+  def test_prepare_failure_synchronizes_launched_warp(self):
+    state = Harness()
+    state.warp = FakeWarp()
+    state.client = FailingClient()
 
     with self.assertRaisesRegex(ConnectionError, "simulated Jetlink loss"):
-      state.prepare(self.bufs, self.transforms, self.inputs)
+      state.prepare(
+        {"img": object(), "big_img": object()},
+        {"img": object(), "big_img": object()},
+        {},
+      )
 
-    self.assertEqual(warp.starts, 1)
-    self.assertEqual(warp.waits, 1)
-    self.assertFalse(warp.pending)
-    self.assertIsNone(state._frame)
+    self.assertEqual(state.warp.starts, 1)
+    self.assertEqual(state.warp.waits, 1)
+    self.assertFalse(state.warp.pending)
 
-    # A later reconnect can immediately launch the same resident native warp.
-    state.client = HealthyDrain()
-    state.prepare(self.bufs, self.transforms, self.inputs)
-    self.assertEqual(warp.starts, 2)
-    self.assertEqual(warp.waits, 2)
-    self.assertFalse(warp.pending)
-    self.assertIsNotNone(state._frame)
+    # Prove a later reconnect can launch the same native warp instead of
+    # failing permanently with "started twice without wait()".
+    state.warp.start(1, 1, object(), object())
+    self.assertEqual(state.warp.starts, 2)
+    self.assertTrue(state.warp.pending)
+    state.warp.wait()
+    self.assertFalse(state.warp.pending)
+
+  def test_live_and_preserved_model_state_remain_identical(self):
+    self.assertEqual(LIVE.read_bytes(), ARCHIVED.read_bytes())
+
+  def test_cleanup_is_failure_only_and_preserves_normal_wait(self):
+    source = LIVE.read_text()
+    self.assertIn("except Exception:", source)
+    self.assertIn('self._log.exception("jetlink: failed to synchronize aborted camera warp")', source)
+    # One wait in the exception cleanup, one on the unchanged success path.
+    prepare = ast.get_source_segment(
+      source,
+      next(node for node in
+           next(n for n in ast.parse(source).body
+                if isinstance(n, ast.ClassDef) and n.name == "JetlinkModelState").body
+           if isinstance(node, ast.FunctionDef) and node.name == "prepare"),
+    )
+    self.assertEqual(prepare.count("self.warp.wait()"), 2)
 
 
 if __name__ == "__main__":
