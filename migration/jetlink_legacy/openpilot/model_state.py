@@ -224,18 +224,29 @@ class JetlinkModelState:
     t0 = time.perf_counter()
     self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
     t1 = time.perf_counter()
-    # the GPU is warping; nothing below is an input to it
-    self.client.drain()
-    self.log_telemetry()
+    try:
+      # the GPU is warping; nothing below is an input to it
+      self.client.drain()
+      self.log_telemetry()
 
-    # Model decides when action is completed, so desire input is just a pulse triggered on rising edge.
-    # Under whichever name the loop keyed it: stock modeld's desire_pulse, or a modeld_v2 bundle's own
-    desire = inputs[next(k for k in inputs if k.startswith('desire'))]
-    desire[0] = 0
-    self.npy['desire'][:] = np.where(desire - self.prev_desire > .99, desire, 0)
-    self.prev_desire[:] = desire
-    self.npy['traffic_convention'][:] = inputs['traffic_convention']
-    self.npy['action_t'][:] = inputs['action_t']
+      # Model decides when action is completed, so desire input is just a pulse triggered on rising edge.
+      # Under whichever name the loop keyed it: stock modeld's desire_pulse, or a modeld_v2 bundle's own
+      desire = inputs[next(k for k in inputs if k.startswith('desire'))]
+      desire[0] = 0
+      self.npy['desire'][:] = np.where(desire - self.prev_desire > .99, desire, 0)
+      self.prev_desire[:] = desire
+      self.npy['traffic_convention'][:] = inputs['traffic_convention']
+      self.npy['action_t'][:] = inputs['action_t']
+    except Exception:
+      # A native QCOM warp has already been launched. Synchronize it before
+      # propagating the failure so fallback/reconnect cannot reuse the same
+      # resident model while this warp remains pending. Without this, the next
+      # Jetlink handover fails permanently with "started twice without wait()".
+      try:
+        self.warp.wait()
+      except Exception:
+        self._log.exception("jetlink: failed to synchronize aborted camera warp")
+      raise
 
     # free again once infer_begin returns: the gadget's io_submit and the
     # cable's sendmsg have copied it by then, before the next warp writes it

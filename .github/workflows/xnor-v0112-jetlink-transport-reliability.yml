@@ -9,8 +9,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Verify MTU-safe Pixel USB transport
+      - name: Verify Jetlink transport and native-warp recovery
         run: |
           python3 tests/test_xnor_v0112_jetlink_transport_reliability.py
           python3 tests/test_xnor_v0112_jetlink_live_parity.py
           python3 tests/test_xnor_v0112_jetlink_fast_reset.py
+          python3 tests/test_xnor_v0112_jetlink_native_warp_abort.py
