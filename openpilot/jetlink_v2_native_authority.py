@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-3"
+VERSION = "ctm-v2-native-authority-candidate-4"
 V2_HOLD_FRAME_S = 0.048
+V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
+V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 V2_RECOVERY_PROVE_FRAMES = 20
-V2_RECOVERY_MAX_POST_SETTLE_HOLDS = 1
+V2_RECOVERY_MAX_POST_SETTLE_HOLDS = 3
+V2_RECOVERY_MAX_CONSECUTIVE_HOLDS = 2
 
 
 def _clarity_v2_model_face():
@@ -122,12 +125,14 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
 
     def _note_hold(self, held: bool) -> str | None:
-      """CTM V2 tolerates one normal-tail hold while proving.
+      """CTM V2 tolerates a small number of normal-tail holds while proving.
 
       The shared Jetlink policy remains unchanged for LS2/other models. Frames
-      1-3 retain the shared settling allowance; during frames 4-20 the first
-      held frame is tolerated and the second proves the host is behind. After
-      proving, the normal consecutive and rolling-window guards apply unchanged.
+      1-3 retain the shared settling allowance; during frames 4-20 CTM may
+      absorb a few isolated/two-frame tail holds without throwing away an
+      otherwise healthy Tensor link. Sustained lateness still fails closed.
+      After proving, the normal consecutive and rolling-window guards apply
+      unchanged.
       """
       if not held:
         self._holds_in_a_row = 0
@@ -145,9 +150,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       if self._frame_id <= PROVING_FRAMES:
         self._v2_proving_holds += 1
-        if self._v2_proving_holds <= 1:
-          return None
-        return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'
+        if self._holds_in_a_row > V2_PROVING_MAX_CONSECUTIVE_HOLDS:
+          return f'held {self._holds_in_a_row} consecutive frames while proving'
+        if self._v2_proving_holds > V2_PROVING_MAX_POST_SETTLE_HOLDS:
+          return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'
+        return None
 
       if self._holds_in_a_row >= HOLDS_IN_A_ROW:
         return f'held {self._holds_in_a_row} frames in a row'
@@ -220,6 +227,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_shadow_frames = 0
       self._v2_shadow_good = 0
       self._v2_shadow_post_settle_holds = 0
+      self._v2_shadow_consecutive_holds = 0
       self._v2_shadow_ready = False
       super().__init__(*args, **kwargs)
 
@@ -263,6 +271,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_shadow_frames = 0
       self._v2_shadow_good = 0
       self._v2_shadow_post_settle_holds = 0
+      self._v2_shadow_consecutive_holds = 0
       self._v2_shadow_ready = False
       self._log.warning(
         "xnor-jetlink-v2: reconnect landed while engaged; QCOM retains authority while CTM V2 shadow-proves"
@@ -274,6 +283,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_shadow_frames = 0
       self._v2_shadow_good = 0
       self._v2_shadow_post_settle_holds = 0
+      self._v2_shadow_consecutive_holds = 0
       if shadow is None:
         return
       self._log.warning("xnor-jetlink-v2: recovery shadow rejected (%s); QCOM remains authoritative", message)
@@ -342,6 +352,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       self._v2_shadow_frames += 1
       if fresh:
+        self._v2_shadow_consecutive_holds = 0
         self._v2_shadow_good += 1
         if self._v2_shadow_good >= V2_RECOVERY_PROVE_FRAMES:
           # Defer the actual model switch until the next run(). This frame's
@@ -352,8 +363,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         if self._v2_shadow_frames > SETTLING_FRAMES:
           self._v2_shadow_good = 0
           self._v2_shadow_post_settle_holds += 1
-          if self._v2_shadow_post_settle_holds > V2_RECOVERY_MAX_POST_SETTLE_HOLDS:
-            self._v2_fail_shadow(BEHIND, "late recovery frames")
+          self._v2_shadow_consecutive_holds += 1
+          if self._v2_shadow_consecutive_holds > V2_RECOVERY_MAX_CONSECUTIVE_HOLDS:
+            self._v2_fail_shadow(BEHIND, "consecutive late recovery frames")
+          elif self._v2_shadow_post_settle_holds > V2_RECOVERY_MAX_POST_SETTLE_HOLDS:
+            self._v2_fail_shadow(BEHIND, "too many late recovery frames")
       return result
 
     def run(self, bufs, transforms, inputs, after_enqueue=None):
