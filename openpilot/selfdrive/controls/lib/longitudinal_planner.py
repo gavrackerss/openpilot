@@ -31,6 +31,14 @@ _DEC_ENTER_URGENCY = 0.24
 _DEC_EXIT_URGENCY = 0.12
 _DEC_CLEAR_FRAMES = 10
 _DEC_STANDSTILL_FRAMES = 3
+# A stationary Tesla can otherwise keep DEC blended after the model has already
+# released a visual stop. Require several consecutive, independently safe model
+# frames before letting ACC/MPC recovery resume. This is not a traffic-light
+# classifier and never creates a go decision on its own.
+_DEC_STANDSTILL_RELEASE_FRAMES = 3
+_DEC_STANDSTILL_RELEASE_MIN_ACCEL_MS2 = 0.12
+_DEC_STANDSTILL_RELEASE_MIN_MODEL_3S_MS = 1.0
+_DEC_STANDSTILL_RELEASE_MAX_EGO_MS = 0.8
 
 # XNOR 0.11.1 V232 visual-stop release assist.
 _RELEASE_STOP_MIN_FRAMES = 5
@@ -55,6 +63,9 @@ class XnorDynamicExperimentalControl:
     self.trajectory_valid = False
     self.standstill_count = 0
     self.clear_count = 0
+    self.standstill_release_count = 0
+    self.standstill_release_model_3s_v = 0.0
+    self.standstill_release_model_accel = 0.0
 
   def enabled(self):
     forced = os.path.exists("/data/xnor_enable_dec")
@@ -89,11 +100,43 @@ class XnorDynamicExperimentalControl:
     else:
       self.standstill_count = max(0, self.standstill_count - 1)
 
+    model_msg = sm["modelV2"]
     raw_urgency, self.endpoint_x, self.expected_distance, self.trajectory_valid = self._model_slowdown_urgency(
-      sm["modelV2"], float(sm["carState"].vEgo) * 3.6,
+      model_msg, float(sm["carState"].vEgo) * 3.6,
     )
     alpha = 0.45 if raw_urgency > self.urgency else 0.18
     self.urgency += alpha * (raw_urgency - self.urgency)
+
+    # Standstill release is deliberately based on the model's own go intent,
+    # not on colour/light heuristics. DEC may stop vetoing that intent only
+    # after consecutive forward-plan frames and with the existing safety gates.
+    model_3s_v = 0.0
+    if len(model_msg.velocity.x) == ModelConstants.IDX_N:
+      model_3s_v = float(np.interp(3.0, ModelConstants.T_IDXS, model_msg.velocity.x))
+    model_accel = float(model_msg.action.desiredAcceleration)
+    lead_present = bool(sm["radarState"].leadOne.present)
+    brake_pressed = bool(getattr(sm["carState"], "brakePressed", False))
+    gas_pressed = bool(getattr(sm["carState"], "gasPressed", False))
+    force_slow_decel = bool(getattr(sm["controlsState"], "forceDecel", False))
+    release_candidate = bool(
+      sm["carState"].standstill
+      and not bool(e2e_should_stop)
+      and not bool(fcw)
+      and not lead_present
+      and not brake_pressed
+      and not gas_pressed
+      and not force_slow_decel
+      and float(sm["carState"].vEgo) <= _DEC_STANDSTILL_RELEASE_MAX_EGO_MS
+      and model_accel >= _DEC_STANDSTILL_RELEASE_MIN_ACCEL_MS2
+      and model_3s_v >= _DEC_STANDSTILL_RELEASE_MIN_MODEL_3S_MS
+    )
+    if release_candidate:
+      self.standstill_release_count = min(_DEC_STANDSTILL_RELEASE_FRAMES, self.standstill_release_count + 1)
+    else:
+      self.standstill_release_count = 0
+    self.standstill_release_model_3s_v = model_3s_v
+    self.standstill_release_model_accel = model_accel
+    standstill_release_confirmed = self.standstill_release_count >= _DEC_STANDSTILL_RELEASE_FRAMES
 
     if not active:
       self.mode = "blended" if experimental else "acc"
@@ -105,6 +148,10 @@ class XnorDynamicExperimentalControl:
       requested_mode, reason = "blended", "fcw"
     elif bool(e2e_should_stop):
       requested_mode, reason = "blended", "model_should_stop"
+    elif standstill_release_confirmed:
+      # The model has already made the go decision. Stop DEC's standstill latch
+      # from continuing to veto it; MPC/cruise still provide the actual request.
+      requested_mode, reason = "acc", "standstill_model_release"
     elif self.standstill_count > _DEC_STANDSTILL_FRAMES:
       requested_mode, reason = "blended", "standstill"
     elif self.urgency >= _DEC_ENTER_URGENCY:
@@ -114,7 +161,8 @@ class XnorDynamicExperimentalControl:
     else:
       requested_mode, reason = "acc", "cruise_recovery"
 
-    if requested_mode == "acc" and self.mode == "blended":
+    release_override = reason == "standstill_model_release"
+    if requested_mode == "acc" and self.mode == "blended" and not release_override:
       self.clear_count += 1
       if self.clear_count < _DEC_CLEAR_FRAMES:
         requested_mode, reason = "blended", "clear_hysteresis"
@@ -129,7 +177,9 @@ class XnorDynamicExperimentalControl:
       cloudlog.info(
         f"[XNOR_V230_DEC] transition={old_mode}->{self.mode} reason={self.reason} "
         + f"urgency={self.urgency:.3f} endpoint={self.endpoint_x:.1f} expected={self.expected_distance:.1f} "
-        + f"ego_kph={float(sm['carState'].vEgo) * 3.6:.1f} lead={int(lead)}"
+        + f"ego_kph={float(sm['carState'].vEgo) * 3.6:.1f} lead={int(lead)} "
+        + f"release={self.standstill_release_count}/{_DEC_STANDSTILL_RELEASE_FRAMES} "
+        + f"model_a={self.standstill_release_model_accel:.3f} model3s_v={self.standstill_release_model_3s_v:.2f}"
       )
     return self.mode
 
@@ -407,6 +457,7 @@ class LongitudinalPlanner:
           + f"lead={int(lead_present)} ego={v_ego:.2f} cruiseCap={v_cruise:.2f} "
           + f"urgency={self._xnor_dec.urgency:.3f} endpoint={self._xnor_dec.endpoint_x:.1f} "
           + f"expected={self._xnor_dec.expected_distance:.1f} "
+          + f"standstillRelease={self._xnor_dec.standstill_release_count}/{_DEC_STANDSTILL_RELEASE_FRAMES} "
           + f"e2e_a={float(output_a_target_e2e):.3f} mpc_a={float(output_a_target_mpc):.3f} "
           + f"cruise_a={float(self.a_cruise):.3f} shaped={int(dec_cruise_shaped)} "
           + f"final_a={float(self.output_a_target):.3f}"
