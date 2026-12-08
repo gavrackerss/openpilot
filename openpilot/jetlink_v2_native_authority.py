@@ -9,13 +9,40 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-4"
+VERSION = "ctm-v2-native-authority-candidate-5"
 V2_HOLD_FRAME_S = 0.048
 V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
-V2_RECOVERY_PROVE_FRAMES = 20
-V2_RECOVERY_MAX_POST_SETTLE_HOLDS = 3
-V2_RECOVERY_MAX_CONSECUTIVE_HOLDS = 2
+
+# Hot recovery runs CTM V2 in shadow beside resident QCOM. The measured Tensor
+# path is normally healthy but has small 48-49 ms end-to-end tails. Do not
+# require an unrealistic perfectly-consecutive proof while both models run.
+# Recovery still fails closed on sustained lateness and never relaxes the live
+# 48 ms authority hold budget.
+V2_RECOVERY_MIN_FRESH_FRAMES = 20
+V2_RECOVERY_WINDOW_FRAMES = 30
+V2_RECOVERY_FINAL_FRESH_FRAMES = 5
+V2_RECOVERY_MAX_POST_SETTLE_HOLDS = 8
+V2_RECOVERY_MAX_CONSECUTIVE_HOLDS = 4
+
+
+def _v2_recovery_status(post_settle_frames: int, fresh_frames: int, final_fresh_frames: int,
+                        holds: int, consecutive_holds: int) -> tuple[str, str | None]:
+  """Return wait/promote/reject for the CTM V2 engaged recovery proof."""
+  if consecutive_holds > V2_RECOVERY_MAX_CONSECUTIVE_HOLDS:
+    return "reject", "consecutive late recovery frames"
+  if holds > V2_RECOVERY_MAX_POST_SETTLE_HOLDS:
+    return "reject", "too many late recovery frames"
+  if (fresh_frames >= V2_RECOVERY_MIN_FRESH_FRAMES
+      and final_fresh_frames >= V2_RECOVERY_FINAL_FRESH_FRAMES):
+    return "promote", None
+  if post_settle_frames >= V2_RECOVERY_WINDOW_FRAMES:
+    return (
+      "reject",
+      f"recovery proof window exhausted ({fresh_frames} fresh, "
+      f"{final_fresh_frames} final fresh, {holds} late)",
+    )
+  return "wait", None
 
 
 def _clarity_v2_model_face():
@@ -216,8 +243,8 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     Initial CTM activation keeps Zoompilot's existing disengaged swap/proving
     contract. Only after CTM has already produced an authoritative frame in
     this modeld session may a later reconnect shadow-prove while OP remains
-    engaged. The controlling output stays QCOM until a full consecutive proof
-    window has completed.
+    engaged. The controlling output stays QCOM until a bounded post-settle
+    proof window has enough fresh frames and ends on a fresh streak.
     """
 
     def __init__(self, *args, recovery_engaged=None, **kwargs):
@@ -225,7 +252,8 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_ever_active = False
       self._v2_shadow = None
       self._v2_shadow_frames = 0
-      self._v2_shadow_good = 0
+      self._v2_shadow_fresh = 0
+      self._v2_shadow_final_fresh = 0
       self._v2_shadow_post_settle_holds = 0
       self._v2_shadow_consecutive_holds = 0
       self._v2_shadow_ready = False
@@ -269,19 +297,27 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       self._v2_shadow = shadow
       self._v2_shadow_frames = 0
-      self._v2_shadow_good = 0
+      self._v2_shadow_fresh = 0
+      self._v2_shadow_final_fresh = 0
       self._v2_shadow_post_settle_holds = 0
       self._v2_shadow_consecutive_holds = 0
       self._v2_shadow_ready = False
       self._log.warning(
-        "xnor-jetlink-v2: reconnect landed while engaged; QCOM retains authority while CTM V2 shadow-proves"
+        "xnor-jetlink-v2: reconnect landed while engaged; QCOM retains authority while CTM V2 shadow-proves "
+        "(need %d fresh in %d post-settle frames, final %d fresh; max holds %d total/%d consecutive)",
+        V2_RECOVERY_MIN_FRESH_FRAMES,
+        V2_RECOVERY_WINDOW_FRAMES,
+        V2_RECOVERY_FINAL_FRESH_FRAMES,
+        V2_RECOVERY_MAX_POST_SETTLE_HOLDS,
+        V2_RECOVERY_MAX_CONSECUTIVE_HOLDS,
       )
 
     def _v2_fail_shadow(self, why: str, message: str) -> None:
       shadow, self._v2_shadow = self._v2_shadow, None
       self._v2_shadow_ready = False
       self._v2_shadow_frames = 0
-      self._v2_shadow_good = 0
+      self._v2_shadow_fresh = 0
+      self._v2_shadow_final_fresh = 0
       self._v2_shadow_post_settle_holds = 0
       self._v2_shadow_consecutive_holds = 0
       if shadow is None:
@@ -312,8 +348,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         self._record.set()
         self._rejoin.set()
         self._log.warning(
-          "xnor-jetlink-v2: %d fresh shadow frames passed; CTM V2 authority recovered automatically",
-          V2_RECOVERY_PROVE_FRAMES,
+          "xnor-jetlink-v2: recovery proof passed (%d fresh, final %d fresh, %d late); "
+          "CTM V2 authority recovered automatically",
+          self._v2_shadow_fresh,
+          self._v2_shadow_final_fresh,
+          self._v2_shadow_post_settle_holds,
         )
       else:
         self._log.warning(
@@ -351,23 +390,38 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         return result
 
       self._v2_shadow_frames += 1
+      if self._v2_shadow_frames <= SETTLING_FRAMES:
+        # Cold/reconnect frames are intentionally ignored by the recovery
+        # qualifier. They neither help nor hurt the post-settle proof.
+        return result
+
       if fresh:
         self._v2_shadow_consecutive_holds = 0
-        self._v2_shadow_good += 1
-        if self._v2_shadow_good >= V2_RECOVERY_PROVE_FRAMES:
-          # Defer the actual model switch until the next run(). This frame's
-          # returned output is still QCOM, so modeld's action face and
-          # modelV2.big cannot disagree with the output producer.
-          self._v2_shadow_ready = True
+        self._v2_shadow_fresh += 1
+        self._v2_shadow_final_fresh += 1
       else:
-        if self._v2_shadow_frames > SETTLING_FRAMES:
-          self._v2_shadow_good = 0
-          self._v2_shadow_post_settle_holds += 1
-          self._v2_shadow_consecutive_holds += 1
-          if self._v2_shadow_consecutive_holds > V2_RECOVERY_MAX_CONSECUTIVE_HOLDS:
-            self._v2_fail_shadow(BEHIND, "consecutive late recovery frames")
-          elif self._v2_shadow_post_settle_holds > V2_RECOVERY_MAX_POST_SETTLE_HOLDS:
-            self._v2_fail_shadow(BEHIND, "too many late recovery frames")
+        # A small 48-49 ms tail no longer erases all accumulated proof. It
+        # resets only the final-fresh streak and contributes to bounded hold
+        # counters. Sustained or excessive lateness still rejects immediately.
+        self._v2_shadow_final_fresh = 0
+        self._v2_shadow_post_settle_holds += 1
+        self._v2_shadow_consecutive_holds += 1
+
+      post_settle_frames = self._v2_shadow_frames - SETTLING_FRAMES
+      recovery_status, recovery_reason = _v2_recovery_status(
+        post_settle_frames,
+        self._v2_shadow_fresh,
+        self._v2_shadow_final_fresh,
+        self._v2_shadow_post_settle_holds,
+        self._v2_shadow_consecutive_holds,
+      )
+      if recovery_status == "reject":
+        self._v2_fail_shadow(BEHIND, recovery_reason or "recovery proof rejected")
+      elif recovery_status == "promote":
+        # Defer the actual model switch until the next run(). This frame's
+        # returned output is still QCOM, so modeld's action face and
+        # modelV2.big cannot disagree with the output producer.
+        self._v2_shadow_ready = True
       return result
 
     def run(self, bufs, transforms, inputs, after_enqueue=None):
