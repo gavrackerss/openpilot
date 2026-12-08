@@ -67,6 +67,11 @@ _LOW_SPEED_TURN_MAX_DECEL_MS2 = -2.4
 _LOW_SPEED_TURN_MAX_ACCEL_MS2 = 0.35
 # Match the restored 0.11.1 legacy Tesla VM lateral-jerk envelope (~3.6 m/s^3).
 _LOW_SPEED_TURN_VM_JERK_MS3 = 3.6
+# Do not let a short curvature-gradient spike drag the whole corner target far
+# below the sustained-radius speed. Jerk may trim, not dominate, the target.
+_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS = 2.5 * CV.MPH_TO_MS
+# A single tighter model sample is retained only as a looser hard backstop.
+_LOW_SPEED_TURN_PEAK_BACKSTOP_LAT_ACCEL_MS2 = 2.35
 
 
 class XnorDynamicExperimentalControl:
@@ -219,6 +224,7 @@ class XnorLowSpeedSharpTurnGuard:
     self.target_speed = 0.0
     self.turn_distance = 0.0
     self.peak_curvature = 0.0
+    self.raw_peak_curvature = 0.0
     self.required_steer_deg = 0.0
     self.yaw_excursion_rad = 0.0
     self.curvature_gradient = 0.0
@@ -232,6 +238,7 @@ class XnorLowSpeedSharpTurnGuard:
     self.target_speed = 0.0
     self.turn_distance = 0.0
     self.peak_curvature = 0.0
+    self.raw_peak_curvature = 0.0
     self.required_steer_deg = 0.0
     self.yaw_excursion_rad = 0.0
     self.curvature_gradient = 0.0
@@ -284,9 +291,17 @@ class XnorLowSpeedSharpTurnGuard:
       return None
 
     peak_idx = int(idxs[np.argmax(kappa_smooth[idxs])])
-    peak_kappa = float(kappa_smooth[peak_idx])
-    if peak_kappa <= 1e-4:
+    raw_peak_kappa = float(kappa_smooth[peak_idx])
+    if raw_peak_kappa <= 1e-4:
       return None
+
+    # Use sustained curvature for the actual speed target. The previous version
+    # sized the entire manoeuvre around one tightest sample, which was effective
+    # but over-conservative when the model briefly pinched the path at the apex.
+    # The 85th percentile still tracks genuinely tight turns while ignoring a
+    # lone high-curvature outlier.
+    sustained_kappa = float(np.percentile(kappa_smooth[idxs], 85.0))
+    peak_kappa = max(1e-4, min(raw_peak_kappa, sustained_kappa))
 
     steer_ratio = max(0.1, float(getattr(self.CP, "steerRatio", 15.0) or 15.0))
     wheelbase = max(0.1, float(getattr(self.CP, "wheelbase", 2.96) or 2.96))
@@ -321,22 +336,38 @@ class XnorLowSpeedSharpTurnGuard:
       grad_values.append(abs(float(kappa_smooth[i] - kappa_smooth[i - 1])) / ds_mid)
     curvature_gradient = float(np.percentile(grad_values, 75.0)) if grad_values else 0.0
 
-    # Sharper steering requests get a progressively calmer lateral-accel target.
+    # Sharper steering requests still get a calmer target, but the first
+    # version was deliberately very conservative. These values remain well
+    # below the planner/VM lateral-acceleration ceiling while avoiding an
+    # unnecessary crawl through ordinary tight junctions.
     comfort_lat_accel = float(np.interp(
       required_steer_deg,
       [float(_LOW_SPEED_TURN_MIN_STEER_DEG), 70.0, 120.0, 180.0],
-      [1.80, 1.65, 1.45, 1.30],
+      [2.05, 1.90, 1.70, 1.55],
     ))
     v_lat = math.sqrt(max(0.1, comfort_lat_accel) / peak_kappa)
+
+    # Retain the raw peak as a safety backstop, but at a deliberately looser
+    # lateral-accel target so one apex/path spike cannot own the whole turn.
+    v_peak_backstop = math.sqrt(
+      float(_LOW_SPEED_TURN_PEAK_BACKSTOP_LAT_ACCEL_MS2) / raw_peak_kappa
+    )
+    v_lat = min(float(v_lat), float(v_peak_backstop))
+
     v_jerk = float("inf")
     if curvature_gradient > 1e-5:
-      v_jerk = (float(_LOW_SPEED_TURN_VM_JERK_MS3) / curvature_gradient) ** (1.0 / 3.0)
+      raw_v_jerk = (float(_LOW_SPEED_TURN_VM_JERK_MS3) / curvature_gradient) ** (1.0 / 3.0)
+      v_jerk = max(
+        float(raw_v_jerk),
+        float(v_lat) - float(_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS),
+      )
 
     target_speed = max(
       float(_LOW_SPEED_TURN_MIN_TARGET_MS),
       min(float(v_lat), float(v_jerk)),
     )
-    return target_speed, turn_distance, peak_kappa, required_steer_deg, yaw_excursion, curvature_gradient
+    return (target_speed, turn_distance, peak_kappa, raw_peak_kappa,
+            required_steer_deg, yaw_excursion, curvature_gradient)
 
   def update(self, model_msg, v_ego, enabled, driver_override=False):
     if (not bool(enabled)
@@ -366,12 +397,13 @@ class XnorLowSpeedSharpTurnGuard:
 
     self.release_frames = 0
     self.confirm_frames = min(int(_LOW_SPEED_TURN_CONFIRM_FRAMES), self.confirm_frames + 1)
-    (target_speed, turn_distance, peak_kappa, required_steer_deg,
+    (target_speed, turn_distance, peak_kappa, raw_peak_kappa, required_steer_deg,
      yaw_excursion, curvature_gradient) = geometry
 
     self.target_speed = float(target_speed)
     self.turn_distance = float(turn_distance)
     self.peak_curvature = float(peak_kappa)
+    self.raw_peak_curvature = float(raw_peak_kappa)
     self.required_steer_deg = float(required_steer_deg)
     self.yaw_excursion_rad = float(yaw_excursion)
     self.curvature_gradient = float(curvature_gradient)
@@ -688,10 +720,12 @@ class LongitudinalPlanner:
       self._xnor_low_speed_turn_diag_frames += 1
       if self._xnor_low_speed_turn_diag_frames % 20 == 0:
         radius_m = 1.0 / max(1e-5, float(self._xnor_low_speed_turn.peak_curvature))
+        raw_radius_m = 1.0 / max(1e-5, float(self._xnor_low_speed_turn.raw_peak_curvature))
         cloudlog.info(
           f"[XNOR_LOW_SPEED_TURN] reason={self._xnor_low_speed_turn.reason} "
           + f"ego={v_ego:.2f} target={self._xnor_low_speed_turn.target_speed:.2f} "
           + f"dist={self._xnor_low_speed_turn.turn_distance:.1f} radius={radius_m:.1f} "
+          + f"rawRadius={raw_radius_m:.1f} "
           + f"steerReq={self._xnor_low_speed_turn.required_steer_deg:.1f} "
           + f"yawDeg={math.degrees(self._xnor_low_speed_turn.yaw_excursion_rad):.1f} "
           + f"kGrad={self._xnor_low_speed_turn.curvature_gradient:.5f} "
