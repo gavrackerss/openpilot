@@ -31,6 +31,18 @@ class XnorLowSpeedSharpTurnGuardContract(unittest.TestCase):
     self.assertIn("_LOW_SPEED_TURN_VM_JERK_MS3 = 3.6", self.source)
     self.assertIn("(float(_LOW_SPEED_TURN_VM_JERK_MS3) / curvature_gradient) ** (1.0 / 3.0)", self.source)
 
+  def test_guard_uses_sustained_curvature_not_single_peak(self):
+    self.assertIn("np.percentile(kappa_smooth[idxs], 85.0)", self.source)
+    self.assertIn("_LOW_SPEED_TURN_PEAK_BACKSTOP_LAT_ACCEL_MS2 = 2.35", self.source)
+    self.assertIn("v_peak_backstop", self.source)
+
+  def test_jerk_can_only_trim_target_by_bounded_amount(self):
+    self.assertIn("_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS = 2.5 * CV.MPH_TO_MS", self.source)
+    self.assertIn("float(v_lat) - float(_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS)", self.source)
+
+  def test_comfort_targets_are_less_conservative_but_bounded(self):
+    self.assertIn("[2.05, 1.90, 1.70, 1.55]", self.source)
+
   def test_guard_is_bounded_and_only_reduces_existing_request(self):
     self.assertIn("_LOW_SPEED_TURN_MAX_DECEL_MS2 = -2.4", self.source)
     self.assertIn("_LOW_SPEED_TURN_MAX_ACCEL_MS2 = 0.35", self.source)
@@ -43,6 +55,7 @@ class XnorLowSpeedSharpTurnGuardContract(unittest.TestCase):
 
   def test_diagnostic_is_present(self):
     self.assertIn("[XNOR_LOW_SPEED_TURN]", self.source)
+    self.assertIn("rawRadius=", self.source)
 
 
 if __name__ == "__main__":
