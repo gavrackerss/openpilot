@@ -49,6 +49,25 @@ _RELEASE_MIN_MODEL_3S_MS = 1.0
 _RELEASE_MIN_MODEL_GAIN_MS = 0.5
 _RELEASE_MIN_CRUISE_MARGIN_MS = 1.0
 
+# XNOR low-speed sharp-turn anticipation.
+# This is deliberately separate from DEC: DEC decides when E2E longitudinal
+# participates, while this guard converts the model's future path geometry into
+# a bounded speed/accel ceiling for tight low-speed turns.
+_LOW_SPEED_TURN_MIN_EGO_MS = 3.0
+_LOW_SPEED_TURN_MAX_EGO_MS = 18.0
+_LOW_SPEED_TURN_MAX_LOOKAHEAD_M = 55.0
+_LOW_SPEED_TURN_MIN_LOOKAHEAD_M = 2.5
+_LOW_SPEED_TURN_LOOKAHEAD_S = 4.5
+_LOW_SPEED_TURN_MIN_STEER_DEG = 38.0
+_LOW_SPEED_TURN_MIN_YAW_RAD = math.radians(12.0)
+_LOW_SPEED_TURN_CONFIRM_FRAMES = 3
+_LOW_SPEED_TURN_RELEASE_FRAMES = 8
+_LOW_SPEED_TURN_MIN_TARGET_MS = 3.5
+_LOW_SPEED_TURN_MAX_DECEL_MS2 = -2.4
+_LOW_SPEED_TURN_MAX_ACCEL_MS2 = 0.35
+# Match the restored 0.11.1 legacy Tesla VM lateral-jerk envelope (~3.6 m/s^3).
+_LOW_SPEED_TURN_VM_JERK_MS3 = 3.6
+
 
 class XnorDynamicExperimentalControl:
   """0.11.1 XNOR DEC behavior adapted to the 0.11.2 planner candidates."""
@@ -184,6 +203,206 @@ class XnorDynamicExperimentalControl:
     return self.mode
 
 
+class XnorLowSpeedSharpTurnGuard:
+  """Predictively constrain low-speed sharp turns from the model's future path.
+
+  The guard is intentionally deterministic and bounded. It does not try to
+  classify junctions or traffic controls; it only acts when the model itself
+  predicts a sustained, high-curvature path with a meaningful heading change.
+  """
+
+  def __init__(self, CP):
+    self.CP = CP
+    self.active = False
+    self.confirm_frames = 0
+    self.release_frames = 0
+    self.target_speed = 0.0
+    self.turn_distance = 0.0
+    self.peak_curvature = 0.0
+    self.required_steer_deg = 0.0
+    self.yaw_excursion_rad = 0.0
+    self.curvature_gradient = 0.0
+    self.guard_accel = 0.0
+    self.reason = "idle"
+
+  def _clear(self):
+    self.active = False
+    self.confirm_frames = 0
+    self.release_frames = 0
+    self.target_speed = 0.0
+    self.turn_distance = 0.0
+    self.peak_curvature = 0.0
+    self.required_steer_deg = 0.0
+    self.yaw_excursion_rad = 0.0
+    self.curvature_gradient = 0.0
+    self.guard_accel = 0.0
+    self.reason = "idle"
+
+  def _geometry(self, model_msg, v_ego):
+    if (len(model_msg.position.x) != ModelConstants.IDX_N
+        or len(model_msg.position.y) != ModelConstants.IDX_N
+        or len(model_msg.orientation.z) != ModelConstants.IDX_N):
+      return None
+
+    x = np.asarray(model_msg.position.x, dtype=float)
+    y = np.asarray(model_msg.position.y, dtype=float)
+    yaw = np.unwrap(np.asarray(model_msg.orientation.z, dtype=float))
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y)) and np.all(np.isfinite(yaw))):
+      return None
+
+    dx = np.diff(x)
+    dy = np.diff(y)
+    ds = np.hypot(dx, dy)
+    if len(ds) < 3:
+      return None
+
+    s = np.concatenate(([0.0], np.cumsum(ds)))
+    s_mid = s[:-1] + 0.5 * ds
+    dyaw = np.diff(yaw)
+    # orientation.z is already unwrapped above; keep a final wrap guard for
+    # pathological +/-pi crossings in a model output.
+    dyaw = (dyaw + math.pi) % (2.0 * math.pi) - math.pi
+    kappa = np.abs(dyaw) / np.maximum(ds, 0.35)
+
+    # Reject one-segment noise. A real bend persists across adjacent model
+    # samples, while a single yaw spike should not create a braking request.
+    kappa_smooth = np.copy(kappa)
+    for i in range(1, len(kappa) - 1):
+      kappa_smooth[i] = float(np.median(kappa[i - 1:i + 2]))
+
+    lookahead_m = min(
+      float(_LOW_SPEED_TURN_MAX_LOOKAHEAD_M),
+      max(18.0, float(v_ego) * float(_LOW_SPEED_TURN_LOOKAHEAD_S) + 4.0),
+    )
+    valid = (
+      (ds >= 0.35)
+      & (s_mid >= float(_LOW_SPEED_TURN_MIN_LOOKAHEAD_M))
+      & (s_mid <= float(lookahead_m))
+    )
+    idxs = np.flatnonzero(valid)
+    if len(idxs) < 3:
+      return None
+
+    peak_idx = int(idxs[np.argmax(kappa_smooth[idxs])])
+    peak_kappa = float(kappa_smooth[peak_idx])
+    if peak_kappa <= 1e-4:
+      return None
+
+    steer_ratio = max(0.1, float(getattr(self.CP, "steerRatio", 15.0) or 15.0))
+    wheelbase = max(0.1, float(getattr(self.CP, "wheelbase", 2.96) or 2.96))
+    required_steer_deg = math.degrees(math.atan(wheelbase * peak_kappa)) * steer_ratio
+
+    point_mask = s <= float(lookahead_m)
+    if not np.any(point_mask):
+      return None
+    yaw_excursion = float(np.max(np.abs(yaw[point_mask] - yaw[0])))
+
+    if (required_steer_deg < float(_LOW_SPEED_TURN_MIN_STEER_DEG)
+        or yaw_excursion < float(_LOW_SPEED_TURN_MIN_YAW_RAD)):
+      return None
+
+    min_kappa_for_steer = math.tan(
+      math.radians(float(_LOW_SPEED_TURN_MIN_STEER_DEG) / steer_ratio)
+    ) / wheelbase
+    entry_kappa = max(float(min_kappa_for_steer), 0.65 * peak_kappa)
+    entry_idxs = idxs[kappa_smooth[idxs] >= entry_kappa]
+    turn_distance = float(s_mid[int(entry_idxs[0])]) if len(entry_idxs) else float(s_mid[peak_idx])
+
+    # Approximate spatial curvature gradient. Combined with the restored 0.11.1
+    # lateral-jerk envelope this produces a speed ceiling for abrupt turn-in,
+    # not just a constant-radius lateral-acceleration ceiling.
+    grad_values = []
+    for i in range(1, len(kappa_smooth)):
+      ds_mid = float(s_mid[i] - s_mid[i - 1])
+      if ds_mid <= 0.2 or s_mid[i] > float(lookahead_m):
+        continue
+      if s_mid[i] < float(_LOW_SPEED_TURN_MIN_LOOKAHEAD_M):
+        continue
+      grad_values.append(abs(float(kappa_smooth[i] - kappa_smooth[i - 1])) / ds_mid)
+    curvature_gradient = float(np.percentile(grad_values, 75.0)) if grad_values else 0.0
+
+    # Sharper steering requests get a progressively calmer lateral-accel target.
+    comfort_lat_accel = float(np.interp(
+      required_steer_deg,
+      [float(_LOW_SPEED_TURN_MIN_STEER_DEG), 70.0, 120.0, 180.0],
+      [1.80, 1.65, 1.45, 1.30],
+    ))
+    v_lat = math.sqrt(max(0.1, comfort_lat_accel) / peak_kappa)
+    v_jerk = float("inf")
+    if curvature_gradient > 1e-5:
+      v_jerk = (float(_LOW_SPEED_TURN_VM_JERK_MS3) / curvature_gradient) ** (1.0 / 3.0)
+
+    target_speed = max(
+      float(_LOW_SPEED_TURN_MIN_TARGET_MS),
+      min(float(v_lat), float(v_jerk)),
+    )
+    return target_speed, turn_distance, peak_kappa, required_steer_deg, yaw_excursion, curvature_gradient
+
+  def update(self, model_msg, v_ego, enabled, driver_override=False):
+    if (not bool(enabled)
+        or bool(driver_override)
+        or float(v_ego) < float(_LOW_SPEED_TURN_MIN_EGO_MS)
+        or float(v_ego) > float(_LOW_SPEED_TURN_MAX_EGO_MS)):
+      self._clear()
+      return None
+
+    geometry = self._geometry(model_msg, float(v_ego))
+    if geometry is None:
+      self.confirm_frames = 0
+      if not self.active:
+        self._clear()
+        return None
+
+      # Briefly taper an established guard instead of dropping a legitimate
+      # turn request on one noisy model frame.
+      self.release_frames += 1
+      if self.release_frames > int(_LOW_SPEED_TURN_RELEASE_FRAMES):
+        self._clear()
+        return None
+      taper = max(0.0, 1.0 - (self.release_frames / float(_LOW_SPEED_TURN_RELEASE_FRAMES)))
+      self.guard_accel = min(float(_LOW_SPEED_TURN_MAX_ACCEL_MS2), float(self.guard_accel) * taper)
+      self.reason = "release_hysteresis"
+      return float(self.guard_accel)
+
+    self.release_frames = 0
+    self.confirm_frames = min(int(_LOW_SPEED_TURN_CONFIRM_FRAMES), self.confirm_frames + 1)
+    (target_speed, turn_distance, peak_kappa, required_steer_deg,
+     yaw_excursion, curvature_gradient) = geometry
+
+    self.target_speed = float(target_speed)
+    self.turn_distance = float(turn_distance)
+    self.peak_curvature = float(peak_kappa)
+    self.required_steer_deg = float(required_steer_deg)
+    self.yaw_excursion_rad = float(yaw_excursion)
+    self.curvature_gradient = float(curvature_gradient)
+
+    if self.confirm_frames < int(_LOW_SPEED_TURN_CONFIRM_FRAMES) and not self.active:
+      self.reason = "confirming"
+      return None
+
+    self.active = True
+    self.reason = "sharp_turn"
+
+    # Aim to be at target speed just before the high-curvature section. The
+    # guard is a ceiling only: existing E2E/MPC braking may always ask for more.
+    braking_distance = max(3.0, float(turn_distance) - 2.0)
+    if float(v_ego) > (float(target_speed) + 0.2):
+      required_accel = (
+        float(target_speed) ** 2 - float(v_ego) ** 2
+      ) / (2.0 * braking_distance)
+    else:
+      # Already at/below the calculated turn speed: permit only a gentle
+      # approach acceleration so cruise cannot surge into the bend.
+      required_accel = max(0.0, (float(target_speed) - float(v_ego)) / 1.5)
+
+    self.guard_accel = float(np.clip(
+      required_accel,
+      float(_LOW_SPEED_TURN_MAX_DECEL_MS2),
+      float(_LOW_SPEED_TURN_MAX_ACCEL_MS2),
+    ))
+    return float(self.guard_accel)
+
+
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
 _A_TOTAL_MAX_BP = [20., 40.]
@@ -252,6 +471,8 @@ class LongitudinalPlanner:
     self._xnor_release_stop_frames = 0
     self._xnor_release_boost_frames = 0
     self._xnor_release_diag_frames = 0
+    self._xnor_low_speed_turn = XnorLowSpeedSharpTurnGuard(CP)
+    self._xnor_low_speed_turn_diag_frames = 0
     self._xnor_v220_diag = (
       getattr(CP, "brand", "") == "tesla"
       and os.path.exists("/data/xnor_enable_long_owner_shadow_bench")
@@ -447,7 +668,37 @@ class LongitudinalPlanner:
           output_a_target = float(release_floor)
         self._xnor_release_boost_frames -= 1
 
+    turn_guard_enabled = bool(
+      experimental_mode
+      and getattr(self.CP, "brand", "") == "tesla"
+      and not jetlink_parity_active
+    )
+    turn_guard_a = self._xnor_low_speed_turn.update(
+      sm['modelV2'],
+      float(v_ego),
+      turn_guard_enabled,
+      driver_override=bool(brake_pressed or gas_pressed),
+    )
+    if turn_guard_a is not None:
+      output_a_target = min(float(output_a_target), float(turn_guard_a))
+
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+
+    if self._xnor_low_speed_turn.active:
+      self._xnor_low_speed_turn_diag_frames += 1
+      if self._xnor_low_speed_turn_diag_frames % 20 == 0:
+        radius_m = 1.0 / max(1e-5, float(self._xnor_low_speed_turn.peak_curvature))
+        cloudlog.info(
+          f"[XNOR_LOW_SPEED_TURN] reason={self._xnor_low_speed_turn.reason} "
+          + f"ego={v_ego:.2f} target={self._xnor_low_speed_turn.target_speed:.2f} "
+          + f"dist={self._xnor_low_speed_turn.turn_distance:.1f} radius={radius_m:.1f} "
+          + f"steerReq={self._xnor_low_speed_turn.required_steer_deg:.1f} "
+          + f"yawDeg={math.degrees(self._xnor_low_speed_turn.yaw_excursion_rad):.1f} "
+          + f"kGrad={self._xnor_low_speed_turn.curvature_gradient:.5f} "
+          + f"guard_a={self._xnor_low_speed_turn.guard_accel:.3f} final_a={float(self.output_a_target):.3f}"
+        )
+    else:
+      self._xnor_low_speed_turn_diag_frames = 0
 
     if dec_active:
       self._xnor_dec_diag_frames += 1
