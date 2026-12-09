@@ -202,6 +202,15 @@ class _Small:
       after_enqueue()
     return value
 
+  def run_from_warped(self, warped, inputs, after_enqueue=None):
+    """Run 0.11.2 resident policy from a native warp already computed by Jetlink."""
+    if not self._v0112 or not hasattr(self._model, "run_from_warped"):
+      raise RuntimeError("Resident model cannot reuse a Jetlink native warp")
+    value = self._model.run_from_warped(warped, inputs)
+    if after_enqueue is not None:
+      after_enqueue()
+    return value
+
 
 class _CameraWarp:
   """Use precisely V5.8's NV12 warp_indices with per-buffer dimensions."""
