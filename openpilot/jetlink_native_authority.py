@@ -189,6 +189,7 @@ class NativeModeldWarp:
     }
     self._blob_cache = {}
     self._pending_warp = None
+    self._local_warp = None
     self.output = np.empty((2, 6, 128, 256), dtype=np.uint8)
 
   def _frame_tensor(self, name: str, address: int):
@@ -217,6 +218,7 @@ class NativeModeldWarp:
 
     if self._pending_warp is not None:
       raise RuntimeError("Native modeld warp started twice without wait()")
+    self._local_warp = None
 
     tfm = np.asarray(tfm, dtype=np.float32)
     big_tfm = np.asarray(big_tfm, dtype=np.float32)
@@ -274,6 +276,15 @@ class NativeModeldWarp:
     if value.shape != self.output.shape or value.dtype != np.uint8:
       raise RuntimeError(f"Native modeld warp returned {value.shape} {value.dtype}")
     np.copyto(self.output, value)
+    # Keep the realized QCOM Tensor available for the resident policy during
+    # CTM hot recovery. Normal remote authority never consumes it and the next
+    # start() clears it.
+    self._local_warp = warped
+
+  def take_local_warp(self):
+    """Return the just-computed native QCOM warp once, without recomputing it."""
+    warped, self._local_warp = self._local_warp, None
+    return warped
 
 def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock'):
   """Stage a native Jetlink model; Zoompilot owns all swaps and demotions."""
