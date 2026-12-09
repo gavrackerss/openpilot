@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6"
+VERSION = "ctm-v2-native-authority-candidate-6.1"
 V2_HOLD_FRAME_S = 0.048
 V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
@@ -399,16 +399,24 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         for key, value in inputs.items()
       }
 
+      shared_warp = None
       try:
         shadow.prepare(bufs, transforms, shadow_inputs)
+        shared_warp = shadow.warp.take_local_warp()
+        if shared_warp is None:
+          raise RuntimeError("CTM V2 recovery native warp was not reusable")
         shadow.send(False)
       except Exception as exc:
         why = BAD_OUTPUT if isinstance(exc, NotFinite) else LOST
         self._v2_fail_shadow(why, f"prepare/send: {exc}")
+        if shared_warp is not None:
+          return self._small.run_from_warped(shared_warp, inputs, after_enqueue)
         return self._small.run(bufs, transforms, inputs, after_enqueue)
 
-      # Local QCOM is the only controlling model throughout recovery proof.
-      result = self._small.run(bufs, transforms, inputs, after_enqueue)
+      # Local QCOM remains the only controlling model throughout recovery
+      # proof, but consumes the exact native camera warp already computed for
+      # CTM instead of running the same QCOM warp a second time.
+      result = self._small.run_from_warped(shared_warp, inputs, after_enqueue)
 
       try:
         reply_health = shadow.shadow_finish()
