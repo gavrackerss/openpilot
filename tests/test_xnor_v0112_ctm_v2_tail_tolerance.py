@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 AUTHORITY = ROOT / "openpilot/jetlink_v2_native_authority.py"
 MODEL_STATE = ROOT / "jetlink/openpilot/model_state.py"
 CLIENT = ROOT / "jetlink/client.py"
+MODEL_D = ROOT / "openpilot/selfdrive/modeld/modeld.py"
+NATIVE_AUTHORITY = ROOT / "openpilot/jetlink_native_authority.py"
+JETLINK_AUTHORITY = ROOT / "openpilot/jetlink_authority.py"
 
 SPEC = importlib.util.spec_from_file_location("xnvr_ctm_v2_authority", AUTHORITY)
 authority_module = importlib.util.module_from_spec(SPEC)
@@ -20,6 +23,9 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.authority = AUTHORITY.read_text()
     cls.model_state = MODEL_STATE.read_text()
     cls.client = CLIENT.read_text()
+    cls.modeld = MODEL_D.read_text()
+    cls.native_authority = NATIVE_AUTHORITY.read_text()
+    cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
 
   def test_live_ctm_hold_deadline_is_not_relaxed(self):
     self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
@@ -124,6 +130,20 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("self._v2_shadow_frames_lost_seen = self.client.frames_lost", self.authority)
     self.assertIn("CTM V2 recovery lost {lost} inference frame(s)", self.authority)
     self.assertIn("recovery reply backlog ({shadow.client.unanswered} unanswered)", self.authority)
+
+
+  def test_hot_recovery_reuses_native_qcom_warp(self):
+    self.assertIn("def run_from_warped(self, warped: Tensor, inputs:", self.modeld)
+    self.assertIn("return self._run_policy_from_warped(warped)", self.modeld)
+    self.assertIn("def take_local_warp(self):", self.native_authority)
+    self.assertIn("self._local_warp = warped", self.native_authority)
+    self.assertIn("def run_from_warped(self, warped, inputs, after_enqueue=None):", self.jetlink_authority)
+    self.assertIn("shared_warp = shadow.warp.take_local_warp()", self.authority)
+    self.assertIn("self._small.run_from_warped(shared_warp, inputs, after_enqueue)", self.authority)
+
+  def test_normal_resident_qcom_path_still_owns_its_warp(self):
+    self.assertIn("warped = self.warp(", self.modeld)
+    self.assertIn("return self._run_policy_from_warped(warped)", self.modeld)
 
   def test_shared_steady_state_limits_remain_unchanged(self):
     self.assertIn("HOLDS_IN_A_ROW = 5", self.model_state)
