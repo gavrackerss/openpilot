@@ -150,6 +150,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     def __init__(self, *args, **kwargs):
       super().__init__(*args, **kwargs)
       self._v2_proving_holds = 0
+      self._v2_shadow_frames_lost_seen = self.client.frames_lost
 
     @property
     def _can_hold(self) -> bool:
@@ -215,12 +216,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if frame is None:
         raise RuntimeError("CTM V2 shadow finish without a prepared frame")
 
-      lost_before = self.client.frames_lost
       self.client.drain()
-      if self.client.frames_lost != lost_before:
-        raise RuntimeError(
-          f"CTM V2 recovery lost {self.client.frames_lost - lost_before} inference frame(s)"
-        )
+      if self.client.frames_lost != self._v2_shadow_frames_lost_seen:
+        lost = self.client.frames_lost - self._v2_shadow_frames_lost_seen
+        self._v2_shadow_frames_lost_seen = self.client.frames_lost
+        raise RuntimeError(f"CTM V2 recovery lost {lost} inference frame(s)")
 
       events = self.client.take_reply_events()
       if events:
@@ -444,7 +444,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if recovery_status == "promote" and shadow.client.unanswered > 1:
         # Do not switch with a remote backlog. One current request may still be
         # in flight; prepare() will drain it before the first authoritative send.
-        recovery_status = "wait"
+        if post_settle_frames >= V2_RECOVERY_WINDOW_FRAMES:
+          recovery_status = "reject"
+          recovery_reason = f"recovery reply backlog ({shadow.client.unanswered} unanswered)"
+        else:
+          recovery_status = "wait"
       if recovery_status == "reject":
         self._v2_fail_shadow(BEHIND, recovery_reason or "recovery proof rejected")
       elif recovery_status == "promote":
