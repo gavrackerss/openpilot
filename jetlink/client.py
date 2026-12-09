@@ -66,6 +66,16 @@ class Sent(NamedTuple):
   sent_at: float
 
 
+class ReplyEvent(NamedTuple):
+  """Metadata for one good inference reply, consumed by asynchronous provers."""
+  seq: int
+  frame_id: int
+  observed_s: float
+  gpu_us: int
+  queue_us: int
+  total_us: int
+
+
 class EngineMissing(LinkError):
   """The server has no engine and this caller has no ONNX to upload.
 
@@ -105,6 +115,11 @@ class JetlinkClient:
     # frames sent and not yet answered, oldest first. More than one after a
     # reply a frame gave up on (infer_end with hold)
     self._in_flight: deque[Sent] = deque()
+    # Good inference replies are also recorded as tiny metadata events. Normal
+    # modeld never needs these; CTM hot recovery consumes them so a reply
+    # drained on the following frame can prove the remote path without making
+    # resident QCOM wait for it.
+    self._reply_events: deque[ReplyEvent] = deque(maxlen=128)
     # seqs sent with no reply wanted (leave): an ERROR to one is not this link's
     self._no_reply_wanted: set[int] = set()
     # frames the server never answered this session, for the log: a lost
@@ -246,6 +261,7 @@ class JetlinkClient:
     # a new session: frames of the old one still unanswered will not be, and
     # its last output is nothing the new model may publish
     self._in_flight.clear()
+    self._reply_events.clear()
     self.last_output = None
     self.frames_lost = 0
     self.t.send_json(P.Msg.HELLO_REQ, seq, {'client': client})
@@ -508,6 +524,17 @@ class JetlinkClient:
         self._dispatch(msg)
     return answered
 
+  def take_reply_events(self) -> list[ReplyEvent]:
+    """Return and clear metadata for good inference replies seen so far.
+
+    This never waits and does not alter last_output. It exists for shadow
+    qualification paths that must observe late replies without blocking the
+    controlling local model.
+    """
+    events = list(self._reply_events)
+    self._reply_events.clear()
+    return events
+
   @property
   def unanswered(self) -> int:
     """Frames sent and not yet answered."""
@@ -534,7 +561,8 @@ class JetlinkClient:
     if not self._in_flight:
       self.dead = True
       raise LinkError(f'inference response seq {msg.seq} answers no frame sent')
-    _, frame_id, flags, _ = self._in_flight.popleft()
+    sent = self._in_flight.popleft()
+    _, frame_id, flags, sent_at = sent
     if msg.payload.nbytes < P.INFER_RESP_SIZE:
       self.dead = True
       raise LinkError('inference response is missing its header')
@@ -573,6 +601,14 @@ class JetlinkClient:
                   receive['prepare'] * 1e3, receive['read_wait'] * 1e3, receive['handoff'] * 1e3,
                   gpu_us / 1e3, queue_us / 1e3, total_us / 1e3)
     self.last_output = _whole_output(self.spec, np.frombuffer(msg.payload, np.float32, n, P.INFER_RESP_SIZE), whole)
+    self._reply_events.append(ReplyEvent(
+      sent.seq,
+      frame_id,
+      time.monotonic() - sent_at,
+      gpu_us,
+      queue_us,
+      total_us,
+    ))
     return self.last_output
 
   def infer(self, warped: np.ndarray, packed: np.ndarray, frame_id: int = 0,
