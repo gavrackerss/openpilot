@@ -69,6 +69,11 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("self.behind = self._note_hold(held)", self.authority)
     self.assertNotIn("return self.end(after_enqueue)", self.authority)
 
+  def test_live_pipeline_bounds_reply_age(self):
+    self.assertEqual(authority_module.V2_PIPELINE_MAX_FRAME_LAG, 2)
+    self.assertIn("lag_frames = max(0, self._frame_id - latest.frame_id)", self.authority)
+    self.assertIn("reply lag {lag_frames} frames in live CTM pipeline", self.authority)
+
   def test_live_pipeline_never_waits_for_current_reply(self):
     self.assertIn("Never wait for this frame.", self.authority)
     self.assertIn("self.client.drain()", self.authority)
