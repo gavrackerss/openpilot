@@ -45,10 +45,10 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("HOLDS_ALLOWED,", self.authority)
     self.assertIn("HOLDS_IN_A_ROW,", self.authority)
 
-  def test_live_wait_budget_is_separate_from_demotion_policy(self):
-    self.assertIn("46 ms limit is only how long this frame may wait", self.authority)
+  def test_live_stale_output_policy_is_separate_from_transport_deadline(self):
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
     self.assertIn("len(self._holds) > V2_LIVE_HOLDS_ALLOWED", self.authority)
+    self.assertIn("oldest in-flight request reaches the existing 200 ms link deadline", self.authority)
 
   def test_ctm_never_promotes_without_reusable_output(self):
     self.assertIn("blocked unprimed CTM authority", self.authority)
@@ -59,6 +59,21 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("control_fresh_enough = self._v2_engaged_and_fresh() or not self._in_control", self.authority)
     self.assertIn("self._v2_start_shadow()", self.authority)
     self.assertNotIn("self._v2_promote_shadow(proved=False)", self.authority)
+
+  def test_live_ctm_authority_is_pipelined_not_synchronous(self):
+    self.assertIn("Pipeline live CTM authority one model frame behind.", self.authority)
+    self.assertIn("events = self.client.take_reply_events()", self.authority)
+    self.assertIn("events.extend(self.client.take_reply_events())", self.authority)
+    self.assertIn("fresh = bool(events)", self.authority)
+    self.assertIn("held = self.held = not fresh", self.authority)
+    self.assertIn("self.behind = self._note_hold(held)", self.authority)
+    self.assertNotIn("return self.end(after_enqueue)", self.authority)
+
+  def test_live_pipeline_never_waits_for_current_reply(self):
+    self.assertIn("Never wait for this frame.", self.authority)
+    self.assertIn("self.client.drain()", self.authority)
+    self.assertIn("CTM V2 live pipeline has no reusable output", self.authority)
+    self.assertNotIn("infer_end(", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
