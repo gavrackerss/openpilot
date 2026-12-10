@@ -34,6 +34,10 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 3)
     self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 2)
 
+  def test_live_hold_limits_are_imported(self):
+    self.assertIn("HOLDS_ALLOWED,", self.authority)
+    self.assertIn("HOLDS_IN_A_ROW,", self.authority)
+
   def test_live_wait_budget_is_separate_from_demotion_policy(self):
     self.assertIn("48 ms limit is only how long this frame may wait", self.authority)
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
