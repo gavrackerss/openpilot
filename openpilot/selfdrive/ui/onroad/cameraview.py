@@ -70,8 +70,12 @@ class CameraView(Widget):
   def __init__(self, name: str, stream_type: VisionStreamType):
     super().__init__()
     self._name = name
-    # Primary stream
-    self.client = VisionIpcClient(name, stream_type, conflate=True)
+    # Keep one subscriber per stream for the widget lifetime. Destroying a
+    # VisionIpcClient does not reclaim its msgq reader slot on this 0.11.2
+    # stack; repeatedly creating clients while switching road/wide cameras can
+    # exhaust NUM_READERS and evict modeld's persistent camera subscriber.
+    self._clients = {stream: VisionIpcClient(name, stream, conflate=True) for stream in VisionStreamType}
+    self.client = self._clients[stream_type]
     self._stream_type: VisionStreamType = stream_type
     self.available_streams: list[VisionStreamType] = []
 
@@ -115,9 +119,14 @@ class CameraView(Widget):
       # and only clears internal buffers, not the message queue.
       self.frame = None
       self.available_streams.clear()
-      if self.client:
-        del self.client
-      self.client = VisionIpcClient(self._name, self._stream_type, conflate=True)
+      # Do not create a new msgq subscriber on each onroad transition. Drain
+      # the cached clients so an old conflated frame is not shown after the
+      # transition while preserving each stream's reader slot.
+      for client in self._clients.values():
+        client.recv(timeout_ms=0)
+      self._target_client = None
+      self._target_stream_type = None
+      self._switching = False
 
   def _set_placeholder_color(self, color: rl.Color):
     """Set a placeholder color to be drawn when no frame is available."""
@@ -132,11 +141,8 @@ class CameraView(Widget):
 
     cloudlog.debug(f'Preparing switch from {self._stream_type} to {stream_type}')
 
-    if self._target_client:
-      del self._target_client
-
     self._target_stream_type = stream_type
-    self._target_client = VisionIpcClient(self._name, stream_type, conflate=True)
+    self._target_client = self._clients[stream_type]
     self._switching = True
 
   @property
@@ -158,6 +164,8 @@ class CameraView(Widget):
     self.frame = None
     self.available_streams.clear()
     self.client = None
+    self._target_client = None
+    self._clients.clear()
 
   def __del__(self):
     self.close()
@@ -319,10 +327,6 @@ class CameraView(Widget):
   def _complete_switch(self) -> None:
     """Instantly switch to target stream."""
     cloudlog.debug(f"Switching to {self._target_stream_type}")
-    # Clean up current resources
-    if self.client:
-      del self.client
-
     # Switch to target
     assert self._target_client is not None and self._target_stream_type is not None
     self.client = self._target_client
