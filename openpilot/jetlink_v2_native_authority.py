@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2.2"
+VERSION = "ctm-v2-native-authority-candidate-6.2.3"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -89,6 +89,8 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
   from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState
   from jetlink.protocol import NotFinite
   from jetlink.openpilot.model_state import (
+    HOLDS_ALLOWED,
+    HOLDS_IN_A_ROW,
     HOLD_WINDOW,
     PROVING_FRAMES,
     SETTLING_FRAMES,
