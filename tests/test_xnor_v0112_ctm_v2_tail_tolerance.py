@@ -11,6 +11,7 @@ CLIENT = ROOT / "jetlink/client.py"
 MODEL_D = ROOT / "openpilot/selfdrive/modeld/modeld.py"
 NATIVE_AUTHORITY = ROOT / "openpilot/jetlink_native_authority.py"
 JETLINK_AUTHORITY = ROOT / "openpilot/jetlink_authority.py"
+CAMERA_VIEW = ROOT / "openpilot/selfdrive/ui/onroad/cameraview.py"
 
 SPEC = importlib.util.spec_from_file_location("xnvr_ctm_v2_authority", AUTHORITY)
 authority_module = importlib.util.module_from_spec(SPEC)
@@ -26,6 +27,7 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.modeld = MODEL_D.read_text()
     cls.native_authority = NATIVE_AUTHORITY.read_text()
     cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
+    cls.camera_view = CAMERA_VIEW.read_text()
 
   def test_live_ctm_uses_qualified_48ms_budget(self):
     self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
@@ -145,6 +147,12 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertNotIn('raise RuntimeError(f"CTM V2 recovery lost', self.authority)
     self.assertIn("recovery reply backlog ({shadow.client.unanswered} unanswered)", self.authority)
 
+
+  def test_ui_reuses_camera_clients_instead_of_leaking_msgq_readers(self):
+    self.assertIn("self._clients = {stream: VisionIpcClient", self.camera_view)
+    self.assertIn("self._target_client = self._clients[stream_type]", self.camera_view)
+    self.assertIn("for client in self._clients.values():", self.camera_view)
+    self.assertNotIn("self._target_client = VisionIpcClient(self._name, stream_type", self.camera_view)
 
   def test_hot_recovery_reuses_native_qcom_warp(self):
     self.assertIn("def run_from_warped(self, warped: Tensor, inputs:", self.modeld)
