@@ -27,15 +27,15 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.native_authority = NATIVE_AUTHORITY.read_text()
     cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
 
-  def test_live_ctm_keeps_camera_cycle_headroom(self):
-    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.044)
+  def test_live_ctm_uses_qualified_48ms_budget(self):
+    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
 
   def test_initial_proving_keeps_bounded_tail_tolerance(self):
     self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 3)
     self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 2)
 
   def test_live_wait_budget_is_separate_from_demotion_policy(self):
-    self.assertIn("44 ms limit is only how long this frame may wait", self.authority)
+    self.assertIn("48 ms limit is only how long this frame may wait", self.authority)
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
     self.assertIn("len(self._holds) > HOLDS_ALLOWED", self.authority)
 
