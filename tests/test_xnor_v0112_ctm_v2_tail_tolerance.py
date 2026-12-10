@@ -30,6 +30,11 @@ class CtmV2TailTolerance(unittest.TestCase):
   def test_live_ctm_uses_qualified_48ms_budget(self):
     self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
 
+  def test_ctm_live_rolling_hold_limit_is_runtime_specific(self):
+    self.assertEqual(authority_module.V2_LIVE_HOLDS_ALLOWED, 40)
+    self.assertIn("len(self._holds) > V2_LIVE_HOLDS_ALLOWED", self.authority)
+    self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
+
   def test_initial_proving_keeps_bounded_tail_tolerance(self):
     self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 3)
     self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 2)
