@@ -29,8 +29,8 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
     cls.camera_view = CAMERA_VIEW.read_text()
 
-  def test_live_ctm_uses_qualified_48ms_budget(self):
-    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
+  def test_live_ctm_uses_camera_safe_46ms_budget(self):
+    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.046)
 
   def test_ctm_live_rolling_hold_limit_is_runtime_specific(self):
     self.assertEqual(authority_module.V2_LIVE_HOLDS_ALLOWED, 40)
@@ -46,9 +46,19 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("HOLDS_IN_A_ROW,", self.authority)
 
   def test_live_wait_budget_is_separate_from_demotion_policy(self):
-    self.assertIn("48 ms limit is only how long this frame may wait", self.authority)
+    self.assertIn("46 ms limit is only how long this frame may wait", self.authority)
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
     self.assertIn("len(self._holds) > V2_LIVE_HOLDS_ALLOWED", self.authority)
+
+  def test_ctm_never_promotes_without_reusable_output(self):
+    self.assertIn("blocked unprimed CTM authority", self.authority)
+    self.assertIn("big.client.last_output is None", self.authority)
+    self.assertIn("promotion attempted before a proved reusable CTM output existed", self.authority)
+
+  def test_every_fresh_ctm_session_shadow_proves_before_authority(self):
+    self.assertIn("control_fresh_enough = self._v2_engaged_and_fresh() or not self._in_control", self.authority)
+    self.assertIn("self._v2_start_shadow()", self.authority)
+    self.assertNotIn("self._v2_promote_shadow(proved=False)", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
