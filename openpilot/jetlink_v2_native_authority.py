@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2.3"
+VERSION = "ctm-v2-native-authority-candidate-6.2.4"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -21,6 +21,12 @@ V2_HOLD_FRAME_S = 0.048
 # demote/recovery churn while still rejecting sustained lateness.
 V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
+# CTM routinely has isolated end-to-end tails even when the Pixel is healthy.
+# The shared Jetlink 20-in-10s limit (~10% at 20 Hz) is too sensitive for this
+# USB/LiteRT path and causes unnecessary handback/recovery churn. Keep the
+# five-consecutive-hold guard, but allow up to 40 isolated holds in 10 s
+# (~20% of frames) before declaring CTM persistently behind.
+V2_LIVE_HOLDS_ALLOWED = 40
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
 # overlapped workload against the 48 ms live authority budget: shadow replies
@@ -176,8 +182,9 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       The 48 ms limit is only how long this frame may wait. An isolated healthy
       CTM tail publishes the previous valid output, then its late reply is
       drained by prepare() on the following frame. Demotion remains reserved
-      for sustained lateness: strict bounded tolerance while proving, then the
-      shared consecutive/rolling-window policy once CTM is authoritative.
+      for sustained lateness: strict bounded tolerance while proving, then
+      five consecutive holds or a CTM-specific 40-in-10s rolling limit once
+      CTM is authoritative.
       """
       if not held:
         self._holds_in_a_row = 0
@@ -203,7 +210,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       if self._holds_in_a_row >= HOLDS_IN_A_ROW:
         return f'held {self._holds_in_a_row} frames in a row'
-      if len(self._holds) > HOLDS_ALLOWED:
+      if len(self._holds) > V2_LIVE_HOLDS_ALLOWED:
         return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
       return None
 
