@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2"
+VERSION = "ctm-v2-native-authority-candidate-6.2.1"
 # modeld consumes a new road-camera frame every 50 ms. Returning at the old
 # 48 ms CTM hold left too little time for message publication/VIPC bookkeeping
 # and was directly followed by invalid cameraOdometry + locationdTemporaryError
 # in the 2026-12-09 drive. Keep 6 ms of modeld headroom.
 V2_HOLD_FRAME_S = 0.044
-# After the three cold settling frames, a CTM frame that cannot satisfy the
-# camera-safe budget is not authority-quality. Do not accumulate/tolerate live
-# holds: hand back to resident QCOM before the next camera frame.
-V2_PROVING_MAX_POST_SETTLE_HOLDS = 0
-V2_PROVING_MAX_CONSECUTIVE_HOLDS = 0
+# A 44 ms expiry is a per-frame wait cutoff, not a link-failure threshold.
+# CTM has healthy end-to-end tails beyond 44 ms, so isolated holds reuse the
+# previous valid output and the late reply is drained on the next frame. Keep
+# the proven tolerance that avoids demote/recovery churn while still rejecting
+# sustained lateness.
+V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
+V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
 # overlapped workload against the 44 ms live camera-safe authority budget:
@@ -168,12 +170,13 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
 
     def _note_hold(self, held: bool) -> str | None:
-      """Fail CTM authority fast enough to protect the 50 ms camera cycle.
+      """Keep modeld inside its camera budget without treating one tail as failure.
 
-      The shared Jetlink policy remains unchanged for LS2/other models. CTM V2
-      only forgives the first three cold settling frames. From frame 4 onward,
-      one miss of the 44 ms camera-safe budget marks the large model behind so
-      JoiningModelState hands the next camera frame to resident QCOM.
+      The 44 ms limit is only how long this frame may wait. An isolated healthy
+      CTM tail publishes the previous valid output, then its late reply is
+      drained by prepare() on the following frame. Demotion remains reserved
+      for sustained lateness: strict bounded tolerance while proving, then the
+      shared consecutive/rolling-window policy once CTM is authoritative.
       """
       if not held:
         self._holds_in_a_row = 0
@@ -182,7 +185,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self.trips.held += 1
       now = time.monotonic()
       self._holds.append(now)
-      while now - self._holds[0] > HOLD_WINDOW:
+      while self._holds and now - self._holds[0] > HOLD_WINDOW:
         self._holds.popleft()
       self._holds_in_a_row += 1
 
@@ -192,21 +195,16 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if self._frame_id <= PROVING_FRAMES:
         self._v2_proving_holds += 1
         if self._holds_in_a_row > V2_PROVING_MAX_CONSECUTIVE_HOLDS:
-          return (f'held frame {self._frame_id} past the '
-                  f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget while proving')
+          return f'held {self._holds_in_a_row} consecutive frames while proving'
         if self._v2_proving_holds > V2_PROVING_MAX_POST_SETTLE_HOLDS:
-          return (f'held frame {self._frame_id} past the '
-                  f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget while proving')
+          return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'
         return None
 
-      # One post-proving hold is enough. The held CTM output is still finite
-      # and is published for this frame, but JoiningModelState marks the large
-      # model lagging and switches to QCOM before processing the next camera
-      # frame. Waiting for the shared 5-hold/20-in-10s limits was what allowed
-      # cameraOdometry to miss a frame and surface locationdTemporaryError.
-      return (f'held frame {self._frame_id} past the '
-              f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget')
-
+      if self._holds_in_a_row >= HOLDS_IN_A_ROW:
+        return f'held {self._holds_in_a_row} frames in a row'
+      if len(self._holds) > HOLDS_ALLOWED:
+        return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
+      return None
 
     def shadow_finish(self) -> list[bool]:
       """Poll recovery replies without extending the resident QCOM frame.
