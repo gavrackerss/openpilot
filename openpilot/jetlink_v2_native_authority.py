@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2.5"
+VERSION = "ctm-v2-native-authority-candidate-6.3"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
-# misclassified healthy CTM frames as held. Restore the proven 48 ms envelope.
-V2_HOLD_FRAME_S = 0.048
+# misclassified healthy CTM frames as held. Restore the proven 46 ms envelope.
+V2_HOLD_FRAME_S = 0.046
 # A held frame is a per-frame wait cutoff, not a link-failure threshold.
 # Isolated tails reuse the previous valid output and their late replies are
 # drained on the next frame. Keep the bounded tolerance that avoids
@@ -29,9 +29,9 @@ V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 V2_LIVE_HOLDS_ALLOWED = 40
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
-# overlapped workload against the 48 ms live authority budget: shadow replies
+# overlapped workload against the 46 ms live authority budget: shadow replies
 # may be drained on the following model frame while QCOM remains authoritative.
-# Instead prove a bounded healthy remote path, then apply the 48 ms budget
+# Instead prove a bounded healthy remote path, then apply the 46 ms budget
 # immediately when CTM is promoted.
 V2_RECOVERY_MIN_FRESH_FRAMES = 20
 V2_RECOVERY_WINDOW_FRAMES = 30
@@ -179,7 +179,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     def _note_hold(self, held: bool) -> str | None:
       """Keep modeld inside its camera budget without treating one tail as failure.
 
-      The 48 ms limit is only how long this frame may wait. An isolated healthy
+      The 46 ms limit is only how long this frame may wait. An isolated healthy
       CTM tail publishes the previous valid output, then its late reply is
       drained by prepare() on the following frame. Demotion remains reserved
       for sustained lateness: strict bounded tolerance while proving, then
@@ -314,6 +314,20 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       super().__init__(*args, **kwargs)
 
     def _run_big(self, bufs, transforms, inputs, after_enqueue):
+      # A newly built/reconnected Jetlink client has no prior output to hold.
+      # Generic Jetlink therefore lets its first inference wait the full 200 ms
+      # peer-dead deadline. That is unacceptable inside modeld's 50 ms camera
+      # cadence: one lost first request creates a ~250 ms fallback frame and
+      # invalid cameraOdometry/locationdTemporaryError. CTM V2 must only become
+      # active after shadow proof has produced a reusable parsed output.
+      big = self._big
+      if big is not None and big.client.last_output is None:
+        self._log.error(
+          "xnor-jetlink-v2: blocked unprimed CTM authority; QCOM retains control"
+        )
+        self._demote(LOST)
+        return self._small.run(bufs, transforms, inputs, after_enqueue)
+
       result = super()._run_big(bufs, transforms, inputs, after_enqueue)
       if self._active is not self._small and not self._loading:
         self._v2_ever_active = True
@@ -357,7 +371,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_shadow_consecutive_bad_replies = 0
       self._v2_shadow_ready = False
       self._log.warning(
-        "xnor-jetlink-v2: reconnect landed while engaged; QCOM retains authority while CTM V2 shadow-proves "
+        "xnor-jetlink-v2: CTM session landed; QCOM retains authority while CTM V2 shadow-proves "
         "(need %d healthy replies in %d post-settle frames, final %d healthy; "
         "reply<=%.0fms server<=%.0fms; max unhealthy %d total/%d consecutive)",
         V2_RECOVERY_MIN_FRESH_FRAMES,
@@ -385,9 +399,16 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._back_off()
 
     def _v2_promote_shadow(self, *, proved: bool) -> None:
-      big, self._v2_shadow = self._v2_shadow, None
+      big = self._v2_shadow
       if big is None:
         return
+      if not proved or big.client.last_output is None:
+        self._v2_fail_shadow(
+          LOST,
+          "promotion attempted before a proved reusable CTM output existed",
+        )
+        return
+      self._v2_shadow = None
 
       self._v2_shadow_ready = False
       self._big = big
@@ -396,25 +417,21 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._handovers += 1
       self._loading = not proved
 
-      if proved:
-        # The previous shadow frame was fresh and parsed; the first
-        # authoritative frame therefore continues an already-warm remote
-        # history instead of starting with RESET_QUEUES.
-        self._output_at = time.monotonic()
-        self._announce = True
-        self._record.set()
-        self._rejoin.set()
-        self._log.warning(
-          "xnor-jetlink-v2: recovery proof passed (%d healthy, final %d healthy, %d unhealthy); "
-          "CTM V2 authority recovered automatically",
-          self._v2_shadow_fresh,
-          self._v2_shadow_final_fresh,
-          self._v2_shadow_bad_replies,
-        )
-      else:
-        self._log.warning(
-          "xnor-jetlink-v2: control released during recovery; handing CTM V2 to normal off-control proving"
-        )
+      # The previous shadow frame was fresh and parsed; the first
+      # authoritative frame therefore continues an already-warm remote
+      # history instead of starting with RESET_QUEUES.
+      self._output_at = time.monotonic()
+      self._announce = True
+      self._record.set()
+      self._rejoin.set()
+      self._v2_ever_active = True
+      self._log.warning(
+        "xnor-jetlink-v2: recovery proof passed (%d healthy, final %d healthy, %d unhealthy); "
+        "CTM V2 authority recovered automatically",
+        self._v2_shadow_fresh,
+        self._v2_shadow_final_fresh,
+        self._v2_shadow_bad_replies,
+      )
 
     def _v2_run_shadow(self, bufs, transforms, inputs, after_enqueue):
       shadow = self._v2_shadow
@@ -504,27 +521,30 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if self._active is not self._small:
         return super().run(bufs, transforms, inputs, after_enqueue)
 
+      # Every CTM session, including the initial one and a reconnect while
+      # disengaged, proves beside QCOM first. This prevents generic _maybe_swap
+      # from activating a fresh client whose first missing reply would block
+      # modeld for the full 200 ms peer-dead timeout.
+      control_fresh_enough = self._v2_engaged_and_fresh() or not self._in_control
+
       # A proved shadow switches only on the next model frame, so the output
       # producer and action semantics always change together.
       if self._v2_shadow_ready:
-        if self._v2_engaged_and_fresh():
+        if control_fresh_enough:
           self._v2_promote_shadow(proved=True)
-          return super().run(bufs, transforms, inputs, after_enqueue)
-        if not self._in_control:
-          self._v2_promote_shadow(proved=False)
-          return super().run(bufs, transforms, inputs, after_enqueue)
+          if self._active is not self._small:
+            return super().run(bufs, transforms, inputs, after_enqueue)
+        else:
+          return self._small.run(bufs, transforms, inputs, after_enqueue)
 
       if self._v2_shadow is not None:
-        if self._v2_engaged_and_fresh():
+        if control_fresh_enough:
           return self._v2_run_shadow(bufs, transforms, inputs, after_enqueue)
-        if not self._in_control:
-          self._v2_promote_shadow(proved=False)
-          return super().run(bufs, transforms, inputs, after_enqueue)
-        # Stale/invalid control state is conservative in_control=True: do not
-        # shadow-prove or promote until fresh messages return.
+        # Stale/invalid control state is conservative in_control=True: keep
+        # QCOM authoritative and pause proof until fresh control state returns.
         return self._small.run(bufs, transforms, inputs, after_enqueue)
 
-      if self._v2_engaged_and_fresh() and self._joined is not None:
+      if control_fresh_enough and self._joined is not None:
         self._v2_start_shadow()
         if self._v2_shadow is not None:
           return self._v2_run_shadow(bufs, transforms, inputs, after_enqueue)
