@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2.4"
+VERSION = "ctm-v2-native-authority-candidate-6.2.5"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -223,9 +223,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       beyond QCOM's own work. JetlinkClient's existing 200 ms unanswered-frame
       guard still abandons a genuinely stalled link.
 
-      Each returned boolean describes one post-settle reply: healthy means the
-      server completed within the recovery execution envelope and the reply was
-      observed within the bounded recovery latency. Live authority still uses
+      Each returned boolean describes a post-settle recovery sample. A received
+      reply is healthy when the server completed within the recovery execution
+      envelope and the reply was observed within the bounded latency; a lost
+      inference frame contributes False instead of tearing down recovery.
+      Live authority still uses
       V2_HOLD_FRAME_S unchanged after promotion.
       """
       frame, self._frame = self._frame, None
@@ -233,10 +235,8 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         raise RuntimeError("CTM V2 shadow finish without a prepared frame")
 
       self.client.drain()
-      if self.client.frames_lost != self._v2_shadow_frames_lost_seen:
-        lost = self.client.frames_lost - self._v2_shadow_frames_lost_seen
-        self._v2_shadow_frames_lost_seen = self.client.frames_lost
-        raise RuntimeError(f"CTM V2 recovery lost {lost} inference frame(s)")
+      lost = max(0, self.client.frames_lost - self._v2_shadow_frames_lost_seen)
+      self._v2_shadow_frames_lost_seen = self.client.frames_lost
 
       events = self.client.take_reply_events()
       if events:
@@ -244,7 +244,20 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         # well before any reply can contribute to an authority recovery.
         self._outputs(self.client.last_output)
 
-      results = []
+      # A dropped UDP inference request is an unhealthy recovery sample, not a
+      # reason to destroy an otherwise-live recovery session immediately.
+      # The existing bounded proof rejects sustained loss at >8 total or >4
+      # consecutive unhealthy samples while allowing an isolated transport
+      # loss to be followed by a fresh healthy streak.
+      results = [False] * lost
+      if lost:
+        self._log.warning(
+          "xnor-jetlink-v2: recovery lost %d inference frame(s); counting as unhealthy "
+          "(lost_total=%d unanswered=%d)",
+          lost,
+          self.client.frames_lost,
+          self.client.unanswered,
+        )
       for event in events:
         if event.frame_id <= SETTLING_FRAMES:
           continue
