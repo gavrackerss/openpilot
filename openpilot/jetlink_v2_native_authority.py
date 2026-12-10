@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.3"
+VERSION = "ctm-v2-native-authority-candidate-6.4"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -213,6 +213,81 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if len(self._holds) > V2_LIVE_HOLDS_ALLOWED:
         return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
       return None
+
+    def run(self, bufs, transforms, inputs, after_enqueue=None):
+      """Pipeline live CTM authority one model frame behind.
+
+      CTM's healthy end-to-end latency is close enough to modeld's 50 ms
+      camera cadence that synchronously waiting 46-48 ms creates frequent
+      deadline holds and can still starve camera publication. Once shadow
+      proof has primed a valid output, live authority therefore never waits
+      for the current remote inference. prepare() drains replies from prior
+      requests while the native warp runs, this frame is submitted, then one
+      final nonblocking drain takes any reply that completed meanwhile.
+
+      A fresh reply advances CTM output. No fresh reply reuses the previous
+      parsed CTM output and counts as a held/stale sample. Five consecutive
+      stale cycles or the CTM rolling hold policy still hand authority back to
+      QCOM. A genuinely silent peer is abandoned by infer_begin() when the
+      oldest in-flight request reaches the existing 200 ms link deadline.
+      """
+      self.prepare(bufs, transforms, inputs)
+
+      # prepare() has already performed a nonblocking drain while the warp was
+      # running. Capture those completed replies before submitting this frame.
+      events = self.client.take_reply_events()
+
+      self.send(after_enqueue is not None)
+      frame, self._frame = self._frame, None
+
+      if after_enqueue is not None:
+        after_enqueue()
+
+      # Never wait for this frame. A very fast response may already be ready;
+      # otherwise it will be drained at the start of the next model cycle.
+      self.client.drain()
+      events.extend(self.client.take_reply_events())
+
+      if self.client.last_output is None:
+        raise RuntimeError("CTM V2 live pipeline has no reusable output")
+
+      fresh = bool(events)
+      held = self.held = not fresh
+      self.behind = self._note_hold(held)
+
+      if events:
+        latest = events[-1]
+        self.trips.record(latest.observed_s, latest.total_us)
+      else:
+        # Keep trip accounting aligned with model frames. For a stale cycle,
+        # record the camera-safe synchronous budget rather than pretending a
+        # remote reply was observed.
+        self.trips.record(V2_HOLD_FRAME_S, self.client.last_timings[2])
+
+      outputs = self._outputs(self.client.last_output)
+
+      now = time.monotonic()
+      log_hold = held and (self.trips.held <= 3 or now - self._last_hold_logged >= 1.0)
+      if self._frame_id <= 3 or log_hold:
+        if held:
+          self._last_hold_logged = now
+        gpu_us, queue_us, total_us = self.client.last_timings
+        newest_ms = events[-1].observed_s * 1e3 if events else -1.0
+        self._log.warning(
+          "jetlink: pipeline frame %d local %.1f ms fresh=%d reply %.1f ms%s; "
+          "server gpu %.1f queue %.1f total %.1f ms; unanswered=%d lost=%d",
+          self._frame_id,
+          (time.perf_counter() - frame.t0) * 1e3,
+          int(fresh),
+          newest_ms,
+          f", held ({self.trips.held} so far)" if held else "",
+          gpu_us / 1e3,
+          queue_us / 1e3,
+          total_us / 1e3,
+          self.client.unanswered,
+          self.client.frames_lost,
+        )
+      return outputs
 
     def shadow_finish(self) -> list[bool]:
       """Poll recovery replies without extending the resident QCOM frame.
