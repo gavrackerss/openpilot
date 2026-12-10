@@ -30,15 +30,14 @@ class CtmV2TailTolerance(unittest.TestCase):
   def test_live_ctm_keeps_camera_cycle_headroom(self):
     self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.044)
 
-  def test_initial_proving_rejects_first_post_settle_hold(self):
-    self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 0)
-    self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 0)
-    self.assertIn("camera-safe budget while proving", self.authority)
+  def test_initial_proving_keeps_bounded_tail_tolerance(self):
+    self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 3)
+    self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 2)
 
-  def test_post_proving_hold_demotes_immediately(self):
-    self.assertIn("One post-proving hold is enough", self.authority)
-    self.assertIn("camera-safe budget", self.authority)
-    self.assertNotIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
+  def test_live_wait_budget_is_separate_from_demotion_policy(self):
+    self.assertIn("44 ms limit is only how long this frame may wait", self.authority)
+    self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
+    self.assertIn("len(self._holds) > HOLDS_ALLOWED", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
