@@ -22,10 +22,10 @@ V2_PROVING_MAX_POST_SETTLE_HOLDS = 0
 V2_PROVING_MAX_CONSECUTIVE_HOLDS = 0
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
-# overlapped workload against the live 48 ms authority deadline: shadow replies
-# may be drained on the following model frame while QCOM remains authoritative.
-# Instead prove a bounded healthy remote path, then restore the unchanged 48 ms
-# deadline immediately when CTM is promoted.
+# overlapped workload against the 44 ms live camera-safe authority budget:
+# shadow replies may be drained on the following model frame while QCOM remains
+# authoritative. Instead prove a bounded healthy remote path, then apply the
+# 44 ms budget immediately when CTM is promoted.
 V2_RECOVERY_MIN_FRESH_FRAMES = 20
 V2_RECOVERY_WINDOW_FRAMES = 30
 V2_RECOVERY_FINAL_FRESH_FRAMES = 5
@@ -88,8 +88,6 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
   from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState
   from jetlink.protocol import NotFinite
   from jetlink.openpilot.model_state import (
-    HOLDS_ALLOWED,
-    HOLDS_IN_A_ROW,
     HOLD_WINDOW,
     PROVING_FRAMES,
     SETTLING_FRAMES,
@@ -170,14 +168,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
 
     def _note_hold(self, held: bool) -> str | None:
-      """CTM V2 tolerates a small number of normal-tail holds while proving.
+      """Fail CTM authority fast enough to protect the 50 ms camera cycle.
 
-      The shared Jetlink policy remains unchanged for LS2/other models. Frames
-      1-3 retain the shared settling allowance; during frames 4-20 CTM may
-      absorb a few isolated/two-frame tail holds without throwing away an
-      otherwise healthy Tensor link. Sustained lateness still fails closed.
-      After proving, the normal consecutive and rolling-window guards apply
-      unchanged.
+      The shared Jetlink policy remains unchanged for LS2/other models. CTM V2
+      only forgives the first three cold settling frames. From frame 4 onward,
+      one miss of the 44 ms camera-safe budget marks the large model behind so
+      JoiningModelState hands the next camera frame to resident QCOM.
       """
       if not held:
         self._holds_in_a_row = 0
