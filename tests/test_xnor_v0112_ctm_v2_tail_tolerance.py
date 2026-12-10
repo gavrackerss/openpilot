@@ -46,7 +46,7 @@ class CtmV2TailTolerance(unittest.TestCase):
   def test_live_wait_budget_is_separate_from_demotion_policy(self):
     self.assertIn("48 ms limit is only how long this frame may wait", self.authority)
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
-    self.assertIn("len(self._holds) > HOLDS_ALLOWED", self.authority)
+    self.assertIn("len(self._holds) > V2_LIVE_HOLDS_ALLOWED", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
@@ -138,9 +138,11 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("self._reply_events.clear()", self.client)
     self.assertIn("self._reply_events.append(ReplyEvent(", self.client)
 
-  def test_recovery_detects_lost_frames_and_bounds_backlog(self):
+  def test_recovery_counts_lost_frames_as_unhealthy_and_bounds_backlog(self):
     self.assertIn("self._v2_shadow_frames_lost_seen = self.client.frames_lost", self.authority)
-    self.assertIn("CTM V2 recovery lost {lost} inference frame(s)", self.authority)
+    self.assertIn("results = [False] * lost", self.authority)
+    self.assertIn("recovery lost %d inference frame(s); counting as unhealthy", self.authority)
+    self.assertNotIn('raise RuntimeError(f"CTM V2 recovery lost', self.authority)
     self.assertIn("recovery reply backlog ({shadow.client.unanswered} unanswered)", self.authority)
 
 
