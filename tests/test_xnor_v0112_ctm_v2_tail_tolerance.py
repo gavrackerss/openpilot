@@ -27,14 +27,18 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.native_authority = NATIVE_AUTHORITY.read_text()
     cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
 
-  def test_live_ctm_hold_deadline_is_not_relaxed(self):
-    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.048)
+  def test_live_ctm_keeps_camera_cycle_headroom(self):
+    self.assertEqual(authority_module.V2_HOLD_FRAME_S, 0.044)
 
-  def test_initial_proving_limits_remain_unchanged(self):
-    self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 3)
-    self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 2)
-    self.assertIn("self._holds_in_a_row > V2_PROVING_MAX_CONSECUTIVE_HOLDS", self.authority)
-    self.assertIn("self._v2_proving_holds > V2_PROVING_MAX_POST_SETTLE_HOLDS", self.authority)
+  def test_initial_proving_rejects_first_post_settle_hold(self):
+    self.assertEqual(authority_module.V2_PROVING_MAX_POST_SETTLE_HOLDS, 0)
+    self.assertEqual(authority_module.V2_PROVING_MAX_CONSECUTIVE_HOLDS, 0)
+    self.assertIn("camera-safe budget while proving", self.authority)
+
+  def test_post_proving_hold_demotes_immediately(self):
+    self.assertIn("One post-proving hold is enough", self.authority)
+    self.assertIn("camera-safe budget", self.authority)
+    self.assertNotIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
@@ -43,16 +47,16 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertEqual(authority_module.V2_RECOVERY_MAX_BAD_REPLIES, 8)
     self.assertEqual(authority_module.V2_RECOVERY_MAX_CONSECUTIVE_BAD_REPLIES, 4)
     self.assertEqual(authority_module.V2_RECOVERY_REPLY_DEADLINE_S, 0.150)
-    self.assertEqual(authority_module.V2_RECOVERY_SERVER_MAX_US, 50_000)
+    self.assertEqual(authority_module.V2_RECOVERY_SERVER_MAX_US, 38_000)
     self.assertIn("self.client.drain()", self.authority)
     self.assertIn("self.client.take_reply_events()", self.authority)
     self.assertNotIn("infer_end(frame.seq, hold=", self.authority)
 
   def test_recovery_reply_envelope(self):
     self.assertTrue(authority_module._v2_recovery_reply_healthy(0.100, 35_000))
-    self.assertTrue(authority_module._v2_recovery_reply_healthy(0.150, 50_000))
+    self.assertTrue(authority_module._v2_recovery_reply_healthy(0.150, 38_000))
     self.assertFalse(authority_module._v2_recovery_reply_healthy(0.151, 35_000))
-    self.assertFalse(authority_module._v2_recovery_reply_healthy(0.100, 50_001))
+    self.assertFalse(authority_module._v2_recovery_reply_healthy(0.100, 38_001))
 
   def test_twenty_healthy_with_five_healthy_at_end_promotes(self):
     status, reason = authority_module._v2_recovery_status(
