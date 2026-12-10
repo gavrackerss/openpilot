@@ -9,25 +9,24 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.2.1"
-# modeld consumes a new road-camera frame every 50 ms. Returning at the old
-# 48 ms CTM hold left too little time for message publication/VIPC bookkeeping
-# and was directly followed by invalid cameraOdometry + locationdTemporaryError
-# in the 2026-12-09 drive. Keep 6 ms of modeld headroom.
-V2_HOLD_FRAME_S = 0.044
-# A 44 ms expiry is a per-frame wait cutoff, not a link-failure threshold.
-# CTM has healthy end-to-end tails beyond 44 ms, so isolated holds reuse the
-# previous valid output and the late reply is drained on the next frame. Keep
-# the proven tolerance that avoids demote/recovery churn while still rejecting
-# sustained lateness.
+VERSION = "ctm-v2-native-authority-candidate-6.2.2"
+# CTM's qualified live authority budget. The Pixel normally executes in
+# ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
+# 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
+# misclassified healthy CTM frames as held. Restore the proven 48 ms envelope.
+V2_HOLD_FRAME_S = 0.048
+# A held frame is a per-frame wait cutoff, not a link-failure threshold.
+# Isolated tails reuse the previous valid output and their late replies are
+# drained on the next frame. Keep the bounded tolerance that avoids
+# demote/recovery churn while still rejecting sustained lateness.
 V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
-# overlapped workload against the 44 ms live camera-safe authority budget:
-# shadow replies may be drained on the following model frame while QCOM remains
-# authoritative. Instead prove a bounded healthy remote path, then apply the
-# 44 ms budget immediately when CTM is promoted.
+# overlapped workload against the 48 ms live authority budget: shadow replies
+# may be drained on the following model frame while QCOM remains authoritative.
+# Instead prove a bounded healthy remote path, then apply the 48 ms budget
+# immediately when CTM is promoted.
 V2_RECOVERY_MIN_FRESH_FRAMES = 20
 V2_RECOVERY_WINDOW_FRAMES = 30
 V2_RECOVERY_FINAL_FRESH_FRAMES = 5
@@ -172,7 +171,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     def _note_hold(self, held: bool) -> str | None:
       """Keep modeld inside its camera budget without treating one tail as failure.
 
-      The 44 ms limit is only how long this frame may wait. An isolated healthy
+      The 48 ms limit is only how long this frame may wait. An isolated healthy
       CTM tail publishes the previous valid output, then its late reply is
       drained by prepare() on the following frame. Demotion remains reserved
       for sustained lateness: strict bounded tolerance while proving, then the
