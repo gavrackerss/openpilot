@@ -9,10 +9,17 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.1"
-V2_HOLD_FRAME_S = 0.048
-V2_PROVING_MAX_POST_SETTLE_HOLDS = 3
-V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
+VERSION = "ctm-v2-native-authority-candidate-6.2"
+# modeld consumes a new road-camera frame every 50 ms. Returning at the old
+# 48 ms CTM hold left too little time for message publication/VIPC bookkeeping
+# and was directly followed by invalid cameraOdometry + locationdTemporaryError
+# in the 2026-12-09 drive. Keep 6 ms of modeld headroom.
+V2_HOLD_FRAME_S = 0.044
+# After the three cold settling frames, a CTM frame that cannot satisfy the
+# camera-safe budget is not authority-quality. Do not accumulate/tolerate live
+# holds: hand back to resident QCOM before the next camera frame.
+V2_PROVING_MAX_POST_SETTLE_HOLDS = 0
+V2_PROVING_MAX_CONSECUTIVE_HOLDS = 0
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
 # overlapped workload against the live 48 ms authority deadline: shadow replies
@@ -25,7 +32,10 @@ V2_RECOVERY_FINAL_FRESH_FRAMES = 5
 V2_RECOVERY_MAX_BAD_REPLIES = 8
 V2_RECOVERY_MAX_CONSECUTIVE_BAD_REPLIES = 4
 V2_RECOVERY_REPLY_DEADLINE_S = 0.150
-V2_RECOVERY_SERVER_MAX_US = 50_000
+# Recovery is asynchronous beside QCOM, so observed reply latency is not a
+# live authority deadline. Server execution is still a useful headroom proof:
+# normal CTM V2 is ~32-35 ms; >38 ms leaves too little budget for warp/USB.
+V2_RECOVERY_SERVER_MAX_US = 38_000
 
 
 def _v2_recovery_reply_healthy(observed_s: float, server_total_us: int) -> bool:
@@ -186,16 +196,20 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       if self._frame_id <= PROVING_FRAMES:
         self._v2_proving_holds += 1
         if self._holds_in_a_row > V2_PROVING_MAX_CONSECUTIVE_HOLDS:
-          return f'held {self._holds_in_a_row} consecutive frames while proving'
+          return (f'held frame {self._frame_id} past the '
+                  f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget while proving')
         if self._v2_proving_holds > V2_PROVING_MAX_POST_SETTLE_HOLDS:
-          return f'held {self._v2_proving_holds} frames in the first {PROVING_FRAMES}'
+          return (f'held frame {self._frame_id} past the '
+                  f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget while proving')
         return None
 
-      if self._holds_in_a_row >= HOLDS_IN_A_ROW:
-        return f'held {self._holds_in_a_row} frames in a row'
-      if len(self._holds) > HOLDS_ALLOWED:
-        return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
-      return None
+      # One post-proving hold is enough. The held CTM output is still finite
+      # and is published for this frame, but JoiningModelState marks the large
+      # model lagging and switches to QCOM before processing the next camera
+      # frame. Waiting for the shared 5-hold/20-in-10s limits was what allowed
+      # cameraOdometry to miss a frame and surface locationdTemporaryError.
+      return (f'held frame {self._frame_id} past the '
+              f'{V2_HOLD_FRAME_S * 1e3:.0f} ms camera-safe budget')
 
 
     def shadow_finish(self) -> list[bool]:
