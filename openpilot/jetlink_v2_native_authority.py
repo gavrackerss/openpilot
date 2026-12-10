@@ -27,6 +27,10 @@ V2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 # five-consecutive-hold guard, but allow up to 40 isolated holds in 10 s
 # (~20% of frames) before declaring CTM persistently behind.
 V2_LIVE_HOLDS_ALLOWED = 40
+# Pipelined authority normally publishes frame N-1 while frame N is in flight.
+# Frame N-2 is tolerated as a transient tail; anything older means the remote
+# producer is falling behind even if one reply still arrives every cycle.
+V2_PIPELINE_MAX_FRAME_LAG = 2
 
 # Hot recovery runs CTM V2 in shadow beside resident QCOM. Do not judge that
 # overlapped workload against the 46 ms live authority budget: shadow replies
@@ -177,14 +181,13 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       return V2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
 
     def _note_hold(self, held: bool) -> str | None:
-      """Keep modeld inside its camera budget without treating one tail as failure.
+      """Track stale CTM publications without treating one tail as failure.
 
-      The 46 ms limit is only how long this frame may wait. An isolated healthy
-      CTM tail publishes the previous valid output, then its late reply is
-      drained by prepare() on the following frame. Demotion remains reserved
-      for sustained lateness: strict bounded tolerance while proving, then
-      five consecutive holds or a CTM-specific 40-in-10s rolling limit once
-      CTM is authoritative.
+      Live CTM authority is pipelined and does not synchronously wait for the
+      current remote reply. A cycle with no newly completed reply publishes
+      the previous parsed CTM output. Demotion remains reserved for sustained
+      staleness: strict bounded tolerance while proving, then five consecutive
+      stale cycles or a CTM-specific 40-in-10s rolling limit.
       """
       if not held:
         self._holds_in_a_row = 0
@@ -255,8 +258,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       held = self.held = not fresh
       self.behind = self._note_hold(held)
 
+      lag_frames = None
       if events:
         latest = events[-1]
+        lag_frames = max(0, self._frame_id - latest.frame_id)
+        if lag_frames > V2_PIPELINE_MAX_FRAME_LAG:
+          self.behind = f'reply lag {lag_frames} frames in live CTM pipeline'
         self.trips.record(latest.observed_s, latest.total_us)
       else:
         # Keep trip accounting aligned with model frames. For a stale cycle,
@@ -275,7 +282,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         newest_ms = events[-1].observed_s * 1e3 if events else -1.0
         self._log.warning(
           "jetlink: pipeline frame %d local %.1f ms fresh=%d reply %.1f ms%s; "
-          "server gpu %.1f queue %.1f total %.1f ms; unanswered=%d lost=%d",
+          "server gpu %.1f queue %.1f total %.1f ms; lag=%s unanswered=%d lost=%d",
           self._frame_id,
           (time.perf_counter() - frame.t0) * 1e3,
           int(fresh),
@@ -284,6 +291,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
           gpu_us / 1e3,
           queue_us / 1e3,
           total_us / 1e3,
+          "-" if lag_frames is None else str(lag_frames),
           self.client.unanswered,
           self.client.frames_lost,
         )
