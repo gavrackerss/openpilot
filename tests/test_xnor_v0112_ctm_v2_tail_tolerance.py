@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 AUTHORITY = ROOT / "openpilot/jetlink_v2_native_authority.py"
 MODEL_STATE = ROOT / "jetlink/openpilot/model_state.py"
 CLIENT = ROOT / "jetlink/client.py"
+JETLINK_INIT = ROOT / "jetlink/__init__.py"
+JETLINK_PROTOCOL = ROOT / "jetlink/protocol.py"
+JETLINK_AHEAD = ROOT / "jetlink/openpilot/ahead.py"
 MODEL_D = ROOT / "openpilot/selfdrive/modeld/modeld.py"
 NATIVE_AUTHORITY = ROOT / "openpilot/jetlink_native_authority.py"
 JETLINK_AUTHORITY = ROOT / "openpilot/jetlink_authority.py"
@@ -24,6 +27,9 @@ class CtmV2TailTolerance(unittest.TestCase):
     cls.authority = AUTHORITY.read_text()
     cls.model_state = MODEL_STATE.read_text()
     cls.client = CLIENT.read_text()
+    cls.jetlink_init = JETLINK_INIT.read_text()
+    cls.jetlink_protocol = JETLINK_PROTOCOL.read_text()
+    cls.jetlink_ahead = JETLINK_AHEAD.read_text()
     cls.modeld = MODEL_D.read_text()
     cls.native_authority = NATIVE_AUTHORITY.read_text()
     cls.jetlink_authority = JETLINK_AUTHORITY.read_text()
@@ -60,25 +66,37 @@ class CtmV2TailTolerance(unittest.TestCase):
     self.assertIn("self._v2_start_shadow()", self.authority)
     self.assertNotIn("self._v2_promote_shadow(proved=False)", self.authority)
 
-  def test_live_ctm_authority_is_pipelined_not_synchronous(self):
+  def test_jetlink_0104_early_preload_is_preferred_with_pipeline_fallback(self):
+    self.assertIn('__version__ = \'0.10.4\'', self.jetlink_init)
+    self.assertIn("class _AheadAdapter:", self.authority)
+    self.assertIn("cameras = jetlink_ahead.prepare", self.authority)
+    self.assertIn("state.ahead = _ahead(", self.authority)
+    self.assertIn("if self.ahead is not None:", self.authority)
+    self.assertIn("return super().run(bufs, transforms, inputs, after_enqueue)", self.authority)
+    self.assertIn("early frame preload unavailable; using one-frame CTM pipeline fallback", self.authority)
     self.assertIn("Pipeline live CTM authority one model frame behind.", self.authority)
-    self.assertIn("events = self.client.take_reply_events()", self.authority)
-    self.assertIn("events.extend(self.client.take_reply_events())", self.authority)
-    self.assertIn("fresh = bool(events)", self.authority)
-    self.assertIn("held = self.held = not fresh", self.authority)
-    self.assertIn("self.behind = self._note_hold(held)", self.authority)
-    self.assertNotIn("return self.end(after_enqueue)", self.authority)
 
   def test_live_pipeline_bounds_reply_age(self):
     self.assertEqual(authority_module.V2_PIPELINE_MAX_FRAME_LAG, 2)
     self.assertIn("lag_frames = max(0, self._frame_id - latest.frame_id)", self.authority)
     self.assertIn("reply lag {lag_frames} frames in live CTM pipeline", self.authority)
 
-  def test_live_pipeline_never_waits_for_current_reply(self):
+  def test_pipeline_fallback_never_waits_for_current_reply(self):
     self.assertIn("Never wait for this frame.", self.authority)
     self.assertIn("self.client.drain()", self.authority)
     self.assertIn("CTM V2 live pipeline has no reusable output", self.authority)
     self.assertNotIn("infer_end(", self.authority)
+
+  def test_jetlink_0104_frame_preload_protocol_is_present(self):
+    self.assertIn("FRAME_PART = 20", self.jetlink_protocol)
+    self.assertIn("FRAME_PRELOADED = 1 << 3", self.jetlink_protocol)
+    self.assertIn("def send_frame_part(", self.client)
+    self.assertIn("self.frame_parts = bool(resp.get('frame_parts'))", self.client)
+    self.assertIn("class AheadWarp(", self.jetlink_ahead)
+
+  def test_ctm_logs_pixel_preload_capability(self):
+    self.assertIn("frame_parts=%s frames_ahead=%s", self.authority)
+    self.assertIn("Jetlink 0.10.4 early frame preload active", self.authority)
 
   def test_hot_recovery_has_separate_async_envelope(self):
     self.assertEqual(authority_module.V2_RECOVERY_MIN_FRESH_FRAMES, 20)
