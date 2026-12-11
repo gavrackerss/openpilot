@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.4"
+VERSION = "ctm-v2-native-authority-candidate-6.5-jetlink-0.10.4"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -96,7 +96,7 @@ def _clarity_v2_model_face():
 def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stock"):
   """Stage exact CTM V2 with the resident stock QCOM model as fallback."""
   from jetlink.client import JetlinkClient
-  from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState
+  from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState, _ahead
   from jetlink.protocol import NotFinite
   from jetlink.openpilot.model_state import (
     HOLDS_ALLOWED,
@@ -130,6 +130,34 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
   face = _clarity_v2_model_face()
   warp = NativeModeldWarp(small_model)
 
+  # Jetlink 0.10.4 can warp/send the next camera image before camerad publishes
+  # the complete frame. Keep these subscribers for the life of modeld; the
+  # AheadWarp is only created after the Pixel advertises frame_parts support.
+  from jetlink.openpilot import ahead as jetlink_ahead
+
+  class _AheadAdapter:
+    @staticmethod
+    def camera_clients():
+      from msgq.visionipc import VisionIpcClient
+      from openpilot.cereal.visionipc import VisionStreamType
+
+      available = VisionIpcClient.available_streams("camerad", False)
+      if not available:
+        return None
+      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
+      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
+        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
+      clients = [VisionIpcClient("camerad", kind, True) for kind in kinds]
+      end = time.monotonic() + 5.0
+      for client in clients:
+        while not client.connect(False):
+          if time.monotonic() > end:
+            return None
+          time.sleep(0.05)
+      return clients[0], clients[-1]
+
+  cameras = jetlink_ahead.prepare(_AheadAdapter(), warp, cloudlog)
+
   def connect(should_stop=None):
     if should_stop is not None and should_stop():
       raise InterruptedError("Zoompilot CTM V2 join stopped")
@@ -157,10 +185,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       )
       validate_spec(spec)
       cloudlog.warning(
-        "xnor-jetlink-v2: engine ready backend=%s runtime=%s device=%s",
+        "xnor-jetlink-v2: engine ready backend=%s runtime=%s device=%s frame_parts=%s frames_ahead=%s",
         hello.get("backend"),
         hello.get("runtime_version", hello.get("trt_version")),
         hello.get("device"),
+        bool(getattr(client, "frame_parts", False)),
+        bool(getattr(client.t, "frames_ahead", False)),
       )
       return client, spec
     except Exception:
@@ -172,6 +202,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       super().__init__(*args, **kwargs)
       self._v2_proving_holds = 0
       self._v2_shadow_frames_lost_seen = self.client.frames_lost
+      self._v2_pipeline_fallback_logged = False
 
     @property
     def _can_hold(self) -> bool:
@@ -218,6 +249,18 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       return None
 
     def run(self, bufs, transforms, inputs, after_enqueue=None):
+      # Jetlink 0.10.4's preferred path: the image was warped and sent ahead
+      # from camera memory, so the current modeld frame sends only scalar input
+      # and can normally receive the same-frame CTM result inside 46 ms.
+      if self.ahead is not None:
+        return super().run(bufs, transforms, inputs, after_enqueue)
+
+      if not self._v2_pipeline_fallback_logged:
+        self._log.warning(
+          "xnor-jetlink-v2: early frame preload unavailable; using one-frame CTM pipeline fallback"
+        )
+        self._v2_pipeline_fallback_logged = True
+
       """Pipeline live CTM authority one model frame behind.
 
       CTM's healthy end-to-end latency is close enough to modeld's 50 ms
@@ -365,7 +408,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
   def build(client, spec):
     validate_spec(spec)
-    return V2JetlinkModelState(
+    state = V2JetlinkModelState(
       client,
       spec,
       warp,
@@ -373,6 +416,13 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       log=cloudlog,
       event=cloudlog.event,
     )
+    img_h, img_w = spec.model_hw
+    state.ahead = _ahead(cameras, client, warp, (img_w * 2, img_h * 2), cloudlog)
+    if state.ahead is not None:
+      cloudlog.warning("xnor-jetlink-v2: Jetlink 0.10.4 early frame preload active")
+    elif getattr(client, "frame_parts", False):
+      cloudlog.warning("xnor-jetlink-v2: Pixel supports frame preload but comma AheadWarp is unavailable")
+    return state
 
   class V2RecoveringJoiningModelState(JoiningModelState):
     """CTM-specific hot recovery while resident QCOM retains authority.
@@ -645,7 +695,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
 
   cloudlog.warning(
-    "xnor-jetlink-v2: exact CTM V2 authority candidate staged with %.0f ms hold budget; resident stock model retained as fallback",
+    "xnor-jetlink-v2: CTM V2 + Jetlink 0.10.4 staged with %.0f ms hold budget; early preload preferred, pipeline fallback retained",
     V2_HOLD_FRAME_S * 1e3,
   )
   return V2RecoveringJoiningModelState(
