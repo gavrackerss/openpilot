@@ -408,7 +408,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
   def build(client, spec):
     validate_spec(spec)
-    state = V2JetlinkModelState(
+    # Keep early preload OFF during shadow proof: the resident QCOM fallback
+    # consumes the exact native warp tensor from shadow.prepare(). AheadWarp
+    # intentionally bypasses that current-frame warp when it has a preloaded
+    # image, so it is enabled only after CTM itself becomes authoritative.
+    return V2JetlinkModelState(
       client,
       spec,
       warp,
@@ -416,13 +420,16 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       log=cloudlog,
       event=cloudlog.event,
     )
-    img_h, img_w = spec.model_hw
-    state.ahead = _ahead(cameras, client, warp, (img_w * 2, img_h * 2), cloudlog)
+
+  def enable_live_ahead(state) -> None:
+    if state.ahead is not None:
+      return
+    img_h, img_w = state.spec.model_hw
+    state.ahead = _ahead(cameras, state.client, warp, (img_w * 2, img_h * 2), cloudlog)
     if state.ahead is not None:
       cloudlog.warning("xnor-jetlink-v2: Jetlink 0.10.4 early frame preload active")
-    elif getattr(client, "frame_parts", False):
+    elif getattr(state.client, "frame_parts", False):
       cloudlog.warning("xnor-jetlink-v2: Pixel supports frame preload but comma AheadWarp is unavailable")
-    return state
 
   class V2RecoveringJoiningModelState(JoiningModelState):
     """CTM-specific hot recovery while resident QCOM retains authority.
@@ -545,6 +552,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       self._v2_shadow_ready = False
       self._big = big
+      enable_live_ahead(big)
       self._joined_at = time.monotonic()
       self._active = big
       self._handovers += 1
