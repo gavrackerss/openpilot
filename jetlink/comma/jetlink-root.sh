@@ -13,7 +13,7 @@
 #   sudo jetlink/comma/jetlink-root.sh check             # what is there now
 #   sudo jetlink/comma/jetlink-root.sh teardown
 #   sudo jetlink/comma/jetlink-root.sh port hold|off     # the USB-C port held as the device, or let go
-#   sudo jetlink/comma/jetlink-root.sh port device|reset # ask the far end to host over USB PD, or reset PD
+#   sudo jetlink/comma/jetlink-root.sh port device|host|reset # request the comma device/host data role, or reset PD
 #   sudo jetlink/comma/jetlink-root.sh port source       # ask the far end for the source role: the comma charges it
 #   sudo jetlink/comma/jetlink-root.sh udc apply|restore # the USB device controller kept a device and its debug log off, or stock
 #   sudo jetlink/comma/jetlink-root.sh udc start|stop    # its device side turned on, or off
@@ -541,7 +541,9 @@ cmd_check() {
 # sink, which makes the far end the host; off is dual role, as AGNOS boots it.
 # device asks the far end over USB PD to take the host role (a DR_Swap): for a
 # far end that powers the comma and still came out the device, which hold
-# cannot change. reset is a USB PD hard reset, which puts both ends back to
+# cannot change. host is the inverse DR_Swap used by the XNOR Pixel USB-NCM
+# transport: the comma becomes DFP/host so Android can expose its tether
+# gadget. reset is a USB PD hard reset, which puts both ends back to
 # the roles their power gives them: a sink is the device. source asks a far end
 # that powers the comma for the source role (a PR_Swap), which leaves the data
 # roles as they are: an iPhone that hosts the comma stays the host and charges
@@ -555,6 +557,7 @@ cmd_port() {
     # the kernel sends the DR_Swap and waits 100 ms for it; a refusal, or PD not
     # ready yet, is a failed write
     device) put device "$DUAL_ROLE/data_role" "the far end did not take the host role ($DUAL_ROLE/data_role)" || exit 1 ;;
+    host) put host "$DUAL_ROLE/data_role" "the comma did not take the host role ($DUAL_ROLE/data_role)" || exit 1 ;;
     reset) put 1 "$USBPD/hard_reset" "could not reset USB PD ($USBPD/hard_reset)" || exit 1 ;;
     # the kernel sends the PR_Swap and waits up to 2 s for it; only with a USB PD
     # contract, so a write before one, or a refusal, fails
