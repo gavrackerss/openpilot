@@ -44,7 +44,14 @@ def _request_comma_usb_host() -> bool:
   # Qualcomm driver implements this as a DR_Swap and verifies the resulting
   # data role before the sysfs write succeeds.
   from jetlink.comma import root
-  return root.run("port", "host", timeout=root.PORT_TIMEOUT)
+  for attempt in range(4):
+    if root.run("port", "host", timeout=root.PORT_TIMEOUT):
+      return True
+    if _read_data_role() == "dfp":
+      return True
+    if attempt != 3:
+      time.sleep(0.5)
+  return False
 
 
 def discover_ls2_host() -> str:
