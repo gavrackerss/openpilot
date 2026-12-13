@@ -86,7 +86,15 @@ def _pixel_transport(host: str, port: int):
         return
       super().send(msg_type, seq, parts, flags, timeout)
 
-    def send_datagrams(self, msg_type: int, seq: int, parts=(), flags: int = 0) -> None:
+    def send_datagrams(self, msg_type: int, seq: int, parts=(), flags: int = 0,
+                       wait: bool = True) -> bool:
+      """0.10.4-compatible datagram sender for the legacy Pixel USB-tether path.
+
+      Normal inference keeps the proven batched sendmmsg path. Early frame
+      preload calls TcpTransport.send_ahead(), which now passes wait=False;
+      use non-blocking serial sendmsg there so a full kernel queue skips only
+      that preloaded frame instead of tearing down the otherwise healthy link.
+      """
       if self._udp is None:
         raise LinkError('Pixel UDP not negotiated')
       udp, token = self._udp
@@ -109,6 +117,33 @@ def _pixel_transport(host: str, port: int):
         'datagrams': len(pieces),
         'mode': 'sendmmsg',
       }
+
+      if not wait:
+        sent = 0
+        try:
+          for group in pieces:
+            expected = sum(memoryview(part).nbytes for part in group)
+            actual = udp.sendmsg(group, [], socket.MSG_DONTWAIT)
+            if actual != expected:
+              raise OSError(errno.EIO, f'short ahead USB datagram: {actual}/{expected}')
+            sent += 1
+        except BlockingIOError:
+          self.last_send.update(sent=sent, calls=sent + 1, mode='sendmsg-ahead-busy')
+          self.last_send['send_ms'] = round((time.perf_counter() - started) * 1e3, 3)
+          return False
+        except OSError as exc:
+          self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno,
+                                sent=sent, calls=sent + 1, mode='sendmsg-ahead')
+          self.send_totals['errors'] += 1
+          raise LinkError(f'Pixel USB ahead datagram upload failed: {exc}') from exc
+
+        self.last_send.update(sent=sent, calls=sent, mode='sendmsg-ahead')
+        self.last_send['send_ms'] = round((time.perf_counter() - started) * 1e3, 3)
+        self.send_totals['frames'] += 1
+        self.send_totals['stream_bytes'] += total
+        self.send_totals['datagrams'] += sent
+        self.send_totals['calls'] += sent
+        return True
 
       try:
         sent, calls = udp_sendmmsg(udp, pieces)
@@ -156,6 +191,7 @@ def _pixel_transport(host: str, port: int):
       self.send_totals['stream_bytes'] += total
       self.send_totals['datagrams'] += sent
       self.send_totals['calls'] += self.last_send.get('calls', 0)
+      return True
 
   return PixelUsbTransport.connect(host, port, timeout=3.0)
 
