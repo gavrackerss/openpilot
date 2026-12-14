@@ -350,16 +350,69 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
     transport = _pixel_transport(host, PORT)
     client = JetlinkClient(transport, deadline=JETLINK_FRAME_FAILURE_S,
                            name='XNOR-TensorG6-native-LS2', want_hidden=False)
+
+    def socket_ends():
+      try:
+        return transport.sock.getsockname(), transport.sock.getpeername()
+      except Exception:
+        return None, None
+
+    stage = 'hello'
     try:
+      local, peer = socket_ends()
+      cloudlog.warning(
+        'xnor-jetlink: Pixel TCP connected local=%s peer=%s host=%s:%s',
+        local, peer, host, PORT,
+      )
+
       hello = client.hello(timeout=3.0)
-      if not client.t.datagrams:
-        raise RuntimeError('Custom Pixel server did not negotiate USB UDP frames')
+      # Our native Pixel adapter does not use 0.10.4's early FRAME_PART path.
+      # Keep the proven full-frame path explicit even if the 0.10.4 server
+      # advertises the new capability.
+      client.frame_parts = False
+      udp = bool(client.t.datagrams)
+      cloudlog.warning(
+        'xnor-jetlink: Pixel HELLO ok udp=%s frame_port=%s frame_token=%s '
+        'server_frame_parts=%s engine_state=%s loaded=%s backend=%s device=%s phone_health=%s',
+        udp, hello.get('frame_port'), hello.get('frame_token'),
+        hello.get('frame_parts'), hello.get('engine_state'),
+        str(hello.get('loaded'))[:16], hello.get('backend'),
+        hello.get('device'), hello.get('phone_health'),
+      )
+
+      if not udp:
+        # 0.10.4 must not turn a missing UDP offer into a connection teardown.
+        # Continue over the already-working USB-NCM TCP socket. This is also a
+        # clean discriminator: if the engine loads / frames start, the break is
+        # specifically the server's UDP-offer detection.
+        client.deadline = max(client.deadline, 0.75)
+        cloudlog.warning(
+          'xnor-jetlink: Pixel did not offer UDP; keeping TCP/5599 session alive '
+          'and using full-frame TCP fallback (deadline=%.2fs)',
+          client.deadline,
+        )
+
+      stage = 'engine'
       spec = client.ensure_engine(MODEL_SHA, MODEL_NBYTES, frame_skip=4,
                                   build_timeout=PIXEL_SERVER_TIMEOUT_S,
                                   should_stop=should_stop)
+      cloudlog.warning(
+        'xnor-jetlink: Pixel engine ready sha=%s frame_skip=%s udp=%s',
+        str(getattr(spec, 'sha256', ''))[:16],
+        getattr(spec, 'frame_skip', None), bool(client.t.datagrams),
+      )
+
+      stage = 'spec'
       _model_spec_checks(spec)
       return client, spec
-    except Exception:
+    except Exception as exc:
+      local, peer = socket_ends()
+      cloudlog.warning(
+        'xnor-jetlink: Pixel setup failed stage=%s error=%s: %s '
+        'local=%s peer=%s udp=%s',
+        stage, type(exc).__name__, exc, local, peer,
+        bool(getattr(client.t, 'datagrams', False)),
+      )
       client.close()
       raise
 
