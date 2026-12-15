@@ -307,6 +307,83 @@ def capture(args) -> int:
   return 0
 
 
+
+def replay(args) -> int:
+  """Replay the exact saved parity inputs through the currently loaded Pixel LS2 engine."""
+  marker_root = Path("/data/jetlink_xnor")
+  v2_arm = marker_root / "V2_AUTHORITY_ENABLED"
+  v2_qualified = marker_root / "V2_AUTHORITY_QUALIFIED"
+  parked = marker_root / "CTM_PARKED_TEST_ENABLED"
+  if v2_arm.is_file() and v2_qualified.is_file() and not parked.is_file():
+    raise SystemExit(
+      "CTM V2 authority is armed. Create /data/jetlink_xnor/CTM_PARKED_TEST_ENABLED "
+      "and stop modeld before LS2 replay."
+    )
+
+  from jetlink.client import JetlinkClient
+  from jetlink.spec import ModelSpec
+  from openpilot.jetlink_authority import (
+    MODEL_NBYTES, MODEL_SHA, PORT, discover_phone, validate_spec,
+  )
+  from openpilot.jetlink_native_authority import (
+    JETLINK_FRAME_FAILURE_S, PIXEL_SERVER_TIMEOUT_S,
+    _model_spec_checks, _pixel_transport,
+  )
+
+  d = Path(args.dir)
+  saved_spec = ModelSpec.load(d / "spec.json")
+  n = _captured_count(d, "in_warped")
+  if n < 32:
+    raise SystemExit(f"need >=32 captured inputs, found {n}")
+  if _captured_count(d, "in_packed") != n:
+    raise SystemExit("packed-input capture is incomplete")
+
+  host = args.host or discover_phone()
+  client = JetlinkClient(
+    _pixel_transport(host, args.port or PORT),
+    deadline=JETLINK_FRAME_FAILURE_S,
+    name="XNOR-LS2-recorded-replay",
+    want_hidden=False,
+  )
+  try:
+    hello = client.hello(timeout=3.0)
+    if not client.t.datagrams:
+      raise RuntimeError("Pixel did not negotiate USB datagram frame upload")
+    spec = client.ensure_engine(
+      MODEL_SHA, MODEL_NBYTES, frame_skip=saved_spec.frame_skip,
+      build_timeout=PIXEL_SERVER_TIMEOUT_S,
+    )
+    _model_spec_checks(spec)
+    validate_spec(spec.to_dict())
+    if spec.to_dict() != saved_spec.to_dict():
+      raise SystemExit("current Pixel engine spec differs from the captured LS2 spec")
+
+    for i in range(n):
+      warped = np.load(d / f"in_warped_{i:03d}.npy")
+      packed = np.load(d / f"in_packed_{i:03d}.npy")
+      pred = client.infer(warped, packed, frame_id=i, reset=(i == 0))
+      np.save(d / f"out_link_{i:03d}.npy", np.asarray(pred, np.float32))
+      gpu_us, queue_us, total_us = client.last_timings
+      print(
+        f"replay {i:03d}: gpu={gpu_us/1000:.1f}ms "
+        f"total={total_us/1000:.1f}ms finite={bool(np.isfinite(pred).all())}"
+      )
+
+    (d / "replay.json").write_text(json.dumps({
+      "model_sha256": MODEL_SHA,
+      "frames": n,
+      "server": {
+        "backend": hello.get("backend"),
+        "runtime_version": hello.get("runtime_version", hello.get("trt_version")),
+        "device": hello.get("device"),
+      },
+    }, indent=2))
+  finally:
+    client.close()
+
+  print(f"replayed {n} exact captured LS2 inputs through Pixel into {d}")
+  return 0
+
 _ORT_DTYPES = {
   "tensor(uint8)": np.uint8,
   "tensor(int32)": np.int32,
@@ -550,6 +627,11 @@ def main() -> int:
   p.add_argument("--host")
   p.add_argument("--port", type=int, default=5599)
 
+  p = sub.add_parser("replay")
+  p.add_argument("--dir", required=True)
+  p.add_argument("--host")
+  p.add_argument("--port", type=int, default=5599)
+
   p = sub.add_parser("reference")
   p.add_argument("--onnx", required=True)
   p.add_argument("--dir", required=True)
@@ -560,7 +642,7 @@ def main() -> int:
   p.add_argument("--dir", required=True)
 
   args = parser.parse_args()
-  return {"capture": capture, "reference": reference, "compare": compare}[args.mode](args)
+  return {"capture": capture, "replay": replay, "reference": reference, "compare": compare}[args.mode](args)
 
 
 if __name__ == "__main__":
