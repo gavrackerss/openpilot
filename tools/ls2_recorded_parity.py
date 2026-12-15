@@ -184,6 +184,22 @@ def _packed_inputs(spec, is_rhd: bool, frame_no: int) -> np.ndarray:
 
 
 def capture(args) -> int:
+  # Parity capture owns the Pixel engine session. If CTM V2 authority is still
+  # armed in a running modeld, its ENGINE_REQ will continuously switch the
+  # shared Jetlink EngineHost back to CTM and invalidate the capture.
+  marker_root = Path("/data/jetlink_xnor")
+  v2_arm = marker_root / "V2_AUTHORITY_ENABLED"
+  v2_qualified = marker_root / "V2_AUTHORITY_QUALIFIED"
+  parked = marker_root / "CTM_PARKED_TEST_ENABLED"
+  if v2_arm.is_file() and v2_qualified.is_file() and not parked.is_file():
+    raise SystemExit(
+      "CTM V2 authority is armed. Before LS2 capture run:\n"
+      "  mkdir -p /data/jetlink_xnor\n"
+      "  touch /data/jetlink_xnor/CTM_PARKED_TEST_ENABLED\n"
+      "  pkill -TERM -f 'selfdrive.modeld.modeld' || true\n"
+      "Then rerun capture. Remove CTM_PARKED_TEST_ENABLED afterwards to restore CTM on the next modeld start."
+    )
+
   from jetlink.client import JetlinkClient
   from openpilot.jetlink_authority import (
     MODEL_NBYTES, MODEL_SHA, PORT, discover_phone, validate_spec,
