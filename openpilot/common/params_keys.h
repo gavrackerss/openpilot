@@ -195,6 +195,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VisionSpeedLimitV3Timestamp", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, FLOAT, "0.0"}},
     {"MapdSettings", {PERSISTENT, JSON}},
     {"JetlinkLink", {PERSISTENT, INT, "0"}},
+    {"JetlinkAuthority", {PERSISTENT, STRING, "off"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
