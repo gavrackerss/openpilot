@@ -34,6 +34,7 @@ LS2_HOLD_FRAME_S = 0.046
 LS2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 LS2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 LS2_LIVE_HOLDS_ALLOWED = 40
+LS2_PIPELINE_MAX_FRAME_LAG = 2
 
 def _model_spec_checks(spec: Any) -> None:
   """Use the existing V5.9.2 manifest validation, plus native client byte sizes."""
@@ -472,6 +473,73 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
       if len(self._holds) > LS2_LIVE_HOLDS_ALLOWED:
         return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
       return None
+
+    def run(self, bufs, transforms, inputs, after_enqueue=None):
+      """Run LS2 one frame behind after synchronously priming valid output.
+
+      The first inference waits normally so recurrent state and a finite output
+      are established. Later cycles match CTM's camera-safe pipeline: drain the
+      prior reply while preparing this frame, submit this frame, and publish
+      the newest already-validated output without spending the remaining
+      camera cadence synchronously waiting on the phone.
+      """
+      if self.client.last_output is None:
+        return super().run(bufs, transforms, inputs, after_enqueue)
+
+      self.prepare(bufs, transforms, inputs)
+      events = self.client.take_reply_events()
+
+      self.send(after_enqueue is not None)
+      frame, self._frame = self._frame, None
+
+      if after_enqueue is not None:
+        after_enqueue()
+
+      self.client.drain()
+      events.extend(self.client.take_reply_events())
+
+      if self.client.last_output is None:
+        raise RuntimeError("LS2 live pipeline has no reusable output")
+
+      fresh = bool(events)
+      held = self.held = not fresh
+      self.behind = self._note_hold(held)
+
+      lag_frames = None
+      if events:
+        latest = events[-1]
+        lag_frames = max(0, self._frame_id - latest.frame_id)
+        if lag_frames > LS2_PIPELINE_MAX_FRAME_LAG:
+          self.behind = f'reply lag {lag_frames} frames in live LS2 pipeline'
+        self.trips.record(latest.observed_s, latest.total_us)
+      else:
+        self.trips.record(LS2_HOLD_FRAME_S, self.client.last_timings[2])
+
+      outputs = self._outputs(self.client.last_output)
+
+      now = time.monotonic()
+      log_hold = held and (self.trips.held <= 3 or now - self._last_hold_logged >= 1.0)
+      if self._frame_id <= 3 or log_hold:
+        if held:
+          self._last_hold_logged = now
+        gpu_us, queue_us, total_us = self.client.last_timings
+        newest_ms = events[-1].observed_s * 1e3 if events else -1.0
+        self._log.warning(
+          "jetlink: LS2 pipeline frame %d local %.1f ms fresh=%d reply %.1f ms%s; "
+          "server gpu %.1f queue %.1f total %.1f ms; lag=%s unanswered=%d lost=%d",
+          self._frame_id,
+          (time.perf_counter() - frame.t0) * 1e3,
+          int(fresh),
+          newest_ms,
+          f", held ({self.trips.held} so far)" if held else "",
+          gpu_us / 1e3,
+          queue_us / 1e3,
+          total_us / 1e3,
+          "-" if lag_frames is None else str(lag_frames),
+          self.client.unanswered,
+          self.client.frames_lost,
+        )
+      return outputs
 
   def build(client, spec):
     _model_spec_checks(spec)

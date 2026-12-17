@@ -25,6 +25,7 @@ class LS2CTMHoldPolicy(unittest.TestCase):
       ("LS2_PROVING_MAX_POST_SETTLE_HOLDS", "V2_PROVING_MAX_POST_SETTLE_HOLDS"),
       ("LS2_PROVING_MAX_CONSECUTIVE_HOLDS", "V2_PROVING_MAX_CONSECUTIVE_HOLDS"),
       ("LS2_LIVE_HOLDS_ALLOWED", "V2_LIVE_HOLDS_ALLOWED"),
+      ("LS2_PIPELINE_MAX_FRAME_LAG", "V2_PIPELINE_MAX_FRAME_LAG"),
     )
     for ls2_name, ctm_name in pairs:
       with self.subTest(ls2=ls2_name, ctm=ctm_name):
@@ -39,6 +40,17 @@ class LS2CTMHoldPolicy(unittest.TestCase):
     self.assertIn("self._holds_in_a_row >= HOLDS_IN_A_ROW", source)
     self.assertIn("len(self._holds) > LS2_LIVE_HOLDS_ALLOWED", source)
     self.assertIn("return LS2JetlinkModelState(", source)
+
+  def test_ls2_pipeline_primes_then_reuses_finite_output(self):
+    source = LS2.read_text()
+    self.assertIn("if self.client.last_output is None:", source)
+    self.assertIn("return super().run(bufs, transforms, inputs, after_enqueue)", source)
+    self.assertIn("events = self.client.take_reply_events()", source)
+    self.assertIn("self.client.drain()", source)
+    self.assertIn("events.extend(self.client.take_reply_events())", source)
+    self.assertIn("outputs = self._outputs(self.client.last_output)", source)
+    self.assertIn("reply lag {lag_frames} frames in live LS2 pipeline", source)
+    self.assertIn("self.client.unanswered", source)
 
 
 if __name__ == "__main__":
