@@ -8,7 +8,15 @@ import os
 
 from openpilot.cereal import custom
 from openpilot.selfdrive.ui.layouts.settings.xnor_panel import XnorPanel
-from openpilot.jetlink_selection import CTM_V2, LABELS as JETLINK_LABELS, LS2, OFF, PARAM as JETLINK_PARAM, normalize as normalize_jetlink, set_selected as set_jetlink
+from openpilot.jetlink_selection import (
+  CTM_V2,
+  LABELS as JETLINK_LABELS,
+  LS2,
+  OFF,
+  PARAM as JETLINK_PARAM,
+  normalize as normalize_jetlink,
+  set_selected as set_jetlink,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
 from openpilot.sunnypilot.models.paths import model_root
