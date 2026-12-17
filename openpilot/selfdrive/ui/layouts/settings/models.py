@@ -8,6 +8,15 @@ import os
 
 from openpilot.cereal import custom
 from openpilot.selfdrive.ui.layouts.settings.xnor_panel import XnorPanel
+from openpilot.jetlink_selection import (
+  CTM_V2,
+  LABELS as JETLINK_LABELS,
+  LS2,
+  OFF,
+  PARAM as JETLINK_PARAM,
+  normalize as normalize_jetlink,
+  set_selected as set_jetlink,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
 from openpilot.sunnypilot.models.paths import model_root
@@ -32,6 +41,15 @@ class ModelsLayout(XnorPanel):
       "Current model", "CD210 / XNOR Default",
       description="Selected SunnyPilot bundle for the next on-road session, or the XNOR stock model when no custom bundle is selected.",
     )
+    self._jetlink_runtime = text_item(
+      "Jetlink authority", JETLINK_LABELS[OFF],
+      description="Selected off-road for the next drive. CTM V2 and LS2 remain installed; qualification gates still apply.",
+    )
+    self._select_jetlink = button_item(
+      "Select Jetlink model", "SELECT",
+      description="Choose Off, CTM V2, or LS2 queue4d. The choice is latched for the complete on-road session.",
+      callback=self._select_jetlink_model, enabled=self.is_offroad,
+    )
     self._download_status = text_item("Download status", "Manager starting")
     self._select = button_item(
       "Select SunnyPilot model", "SELECT",
@@ -52,6 +70,8 @@ class ModelsLayout(XnorPanel):
     self.set_items([
       self._downloaded,
       self._runtime,
+      self._jetlink_runtime,
+      self._select_jetlink,
       self._download_status,
       self._select,
       self._refresh_catalog,
@@ -106,6 +126,8 @@ class ModelsLayout(XnorPanel):
         name = bundle.get("internalName") or bundle.get("displayName") or "custom"
         runtime = f"SunnyPilot Tinygrad - {str(name)[:45]}"
     self._runtime.action_item.set_text(runtime)
+    jetlink_choice = normalize_jetlink(self._params.get(JETLINK_PARAM))
+    self._jetlink_runtime.action_item.set_text(JETLINK_LABELS[jetlink_choice])
 
     self._download_status.action_item.set_text(self._manager_status())
     self._cache.action_item.set_text(self._cache_size())
@@ -169,6 +191,27 @@ class ModelsLayout(XnorPanel):
       "Clear Cache",
       callback=confirmed,
     ))
+
+  def _select_jetlink_model(self):
+    if not self.is_offroad():
+      return
+
+    options = [JETLINK_LABELS[OFF], JETLINK_LABELS[CTM_V2], JETLINK_LABELS[LS2]]
+    values = {JETLINK_LABELS[key]: key for key in (OFF, CTM_V2, LS2)}
+    current_choice = normalize_jetlink(self._params.get(JETLINK_PARAM))
+    current = JETLINK_LABELS[current_choice]
+
+    def confirmed(result):
+      if result != DialogResult.CONFIRM or not self.is_offroad():
+        return
+      choice = values.get(dialog.selection)
+      if choice is not None:
+        set_jetlink(self._params, choice)
+        self.refresh()
+
+    dialog = MultiOptionDialog("Select Jetlink Authority", options, current=current, callback=confirmed)
+    gui_app.push_widget(dialog)
+
 
   def _select_model(self):
     if not self.is_offroad():

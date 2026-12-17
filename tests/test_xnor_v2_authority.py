@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -67,23 +66,11 @@ class V2AuthorityContract(unittest.TestCase):
         with self.assertRaises(ValueError):
           v2.validate_spec(spec)
 
-  def test_manual_markers_are_both_required_and_parked_test_blocks(self):
-    old = v2.ARM, v2.QUALIFIED, v2.PARKED_TEST
-    try:
-      with TemporaryDirectory() as td:
-        root = Path(td)
-        v2.ARM = root / "V2_AUTHORITY_ENABLED"
-        v2.QUALIFIED = root / "V2_AUTHORITY_QUALIFIED"
-        v2.PARKED_TEST = root / "CTM_PARKED_TEST_ENABLED"
-        self.assertFalse(v2.enabled())
-        v2.ARM.touch()
-        self.assertFalse(v2.enabled())
-        v2.QUALIFIED.touch()
-        self.assertTrue(v2.enabled())
-        v2.PARKED_TEST.touch()
-        self.assertFalse(v2.enabled())
-    finally:
-      v2.ARM, v2.QUALIFIED, v2.PARKED_TEST = old
+  def test_runtime_selection_is_parameter_controlled_and_qualified(self):
+    source = AUTHORITY_PATH.read_text()
+    self.assertIn("selection_enabled(CTM_V2)", source)
+    self.assertNotIn("return ARM.is_file()", source)
+    self.assertIn("V2_AUTHORITY_QUALIFIED", source)
 
   def test_native_warp_preserves_jetlink_start_wait_overlap(self):
     native = (ROOT / "openpilot/jetlink_native_authority.py").read_text()
@@ -195,8 +182,8 @@ class V2AuthorityContract(unittest.TestCase):
 
   def test_manager_latches_v2_to_stock_modeld(self):
     manager = (ROOT / "openpilot/system/manager/process_config.py").read_text()
-    self.assertIn("V2_AUTHORITY_ENABLED", manager)
-    self.assertIn("V2_AUTHORITY_QUALIFIED", manager)
+    self.assertIn("from openpilot.jetlink_selection import CTM_V2, enabled", manager)
+    self.assertNotIn('os.path.isfile("/data/jetlink_xnor/V2_AUTHORITY_ENABLED")', manager)
     self.assertIn("def jetlink_v2_requested", manager)
     self.assertIn("def jetlink_remote_requested", manager)
     self.assertIn("ls2 = jetlink_ls2_requested(started)", manager)

@@ -143,8 +143,8 @@ class NativeXnorJetlinkContracts(unittest.TestCase):
     self.assertNotIn("def get_ls2_action_from_model(", runtime)
     self.assertIn('action_fn = getattr(model, "get_action_from_model", get_action_from_model)', runtime)
     self.assertIn("jetlink_authority.remote_active(model)", runtime)
-    self.assertIn("LS2_AUTHORITY_QUALIFIED", manager)
-    self.assertIn("AUTHORITY_ENABLED", manager)
+    self.assertIn("from openpilot.jetlink_selection import LS2, enabled", manager)
+    self.assertNotIn('os.path.isfile("/data/jetlink_xnor/AUTHORITY_ENABLED")', manager)
     self.assertIn("return jetlink_remote_requested(started) or not is_tinygrad_model", manager)
 
     # The earlier read-only compatibility/audit module never becomes an

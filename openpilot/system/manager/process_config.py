@@ -45,22 +45,19 @@ _XNOR_V2_SESSION_REQUESTED = False
 
 
 def _jetlink_ls2_markers_present() -> bool:
-  return bool(
-    COMMA_HARDWARE
-    and os.path.isfile("/data/jetlink_xnor/AUTHORITY_ENABLED")
-    and os.path.isfile("/data/jetlink_xnor/LS2_AUTHORITY_QUALIFIED")
-    and not os.path.isfile("/data/jetlink_xnor/CTM_PARKED_TEST_ENABLED")
-    and not os.path.isfile("/data/jetlink_xnor/CTM_AUTHORITY_ENABLED")
-  )
+  """Compatibility name: selection now comes from Params, not enable markers."""
+  if not COMMA_HARDWARE:
+    return False
+  from openpilot.jetlink_selection import LS2, enabled
+  return enabled(LS2)
 
 
 def _jetlink_v2_markers_present() -> bool:
-  return bool(
-    COMMA_HARDWARE
-    and os.path.isfile("/data/jetlink_xnor/V2_AUTHORITY_ENABLED")
-    and os.path.isfile("/data/jetlink_xnor/V2_AUTHORITY_QUALIFIED")
-    and not os.path.isfile("/data/jetlink_xnor/CTM_PARKED_TEST_ENABLED")
-  )
+  """Compatibility name: selection now comes from Params, not enable markers."""
+  if not COMMA_HARDWARE:
+    return False
+  from openpilot.jetlink_selection import CTM_V2, enabled
+  return enabled(CTM_V2)
 
 
 def jetlink_ls2_requested(started: bool) -> bool:
@@ -94,7 +91,7 @@ def jetlink_v2_requested(started: bool) -> bool:
 
 
 def jetlink_remote_requested(started: bool) -> bool:
-  """Any manually qualified Pixel Jetlink authority path requires stock modeld.
+  """Any selected and qualified Pixel Jetlink authority path requires stock modeld.
 
   Evaluate both latches every time; do not short-circuit one session's reset
   merely because the other authority path is active.
