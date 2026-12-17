@@ -11,7 +11,7 @@ class FakeParams:
   def __init__(self, value=OFF):
     self.value = value
 
-  def get(self, key, encoding=None):
+  def get(self, key):
     assert key == PARAM
     return self.value
 
