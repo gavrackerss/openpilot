@@ -33,8 +33,9 @@ REQUIRED_HEADS = ("plan", "lead", "lead_prob", "road_edges", "lane_lines", "acti
 
 
 def enabled() -> bool:
-  """True only for the manually armed + qualified V2 authority candidate."""
-  return ARM.is_file() and QUALIFIED.is_file() and not PARKED_TEST.is_file()
+  """Select CTM V2 from Params while retaining its qualification safety gate."""
+  from openpilot.jetlink_selection import CTM_V2, enabled as selection_enabled
+  return selection_enabled(CTM_V2)
 
 
 def validate_spec(spec) -> None:
