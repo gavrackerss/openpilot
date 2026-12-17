@@ -40,7 +40,7 @@ def selected(params: Any | None = None) -> str:
   if params is None:
     from openpilot.common.params import Params
     params = Params()
-  return normalize(params.get(PARAM, encoding="utf-8"))
+  return normalize(params.get(PARAM))
 
 
 def set_selected(params: Any, choice: str) -> None:
