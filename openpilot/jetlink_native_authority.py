@@ -27,6 +27,14 @@ MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
 
+# Match CTM V2's field-tuned stale-frame policy. LS2 has the same Pixel/USB
+# timing envelope: one isolated 46 ms cutoff is not proof that the engine is
+# persistently behind.
+LS2_HOLD_FRAME_S = 0.046
+LS2_PROVING_MAX_POST_SETTLE_HOLDS = 3
+LS2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
+LS2_LIVE_HOLDS_ALLOWED = 40
+
 def _model_spec_checks(spec: Any) -> None:
   """Use the existing V5.9.2 manifest validation, plus native client byte sizes."""
   from openpilot.jetlink_authority import validate_spec, MODEL_HW, REPLY_FLOATS
@@ -330,7 +338,13 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
   from openpilot.common.swaglog import cloudlog
   from jetlink.client import JetlinkClient
   from jetlink.openpilot.joining import JoiningModelState
-  from jetlink.openpilot.model_state import JetlinkModelState
+  from jetlink.openpilot.model_state import (
+    HOLDS_IN_A_ROW,
+    HOLD_WINDOW,
+    PROVING_FRAMES,
+    SETTLING_FRAMES,
+    JetlinkModelState,
+  )
   from jetlink.openpilot.stock import Stock
 
   # Stock is the only runner whose modeld interface has been checked here.
@@ -416,12 +430,53 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
       client.close()
       raise
 
+  class LS2JetlinkModelState(JetlinkModelState):
+    """LS2 model state with CTM V2's proven hold/demotion envelope."""
+
+    def __init__(self, *args, **kwargs):
+      super().__init__(*args, **kwargs)
+      self._ls2_proving_holds = 0
+
+    @property
+    def _can_hold(self) -> bool:
+      return bool(LS2_HOLD_FRAME_S) and self.client.last_output is not None
+
+    def _hold_left(self, frame) -> float:
+      return LS2_HOLD_FRAME_S - (time.perf_counter() - frame.t0)
+
+    def _note_hold(self, held: bool) -> str | None:
+      if not held:
+        self._holds_in_a_row = 0
+        return None
+
+      self.trips.held += 1
+      now = time.monotonic()
+      self._holds.append(now)
+      while self._holds and now - self._holds[0] > HOLD_WINDOW:
+        self._holds.popleft()
+      self._holds_in_a_row += 1
+
+      if self._frame_id <= SETTLING_FRAMES:
+        return None
+
+      if self._frame_id <= PROVING_FRAMES:
+        self._ls2_proving_holds += 1
+        if self._holds_in_a_row > LS2_PROVING_MAX_CONSECUTIVE_HOLDS:
+          return f'held {self._holds_in_a_row} consecutive frames while proving'
+        if self._ls2_proving_holds > LS2_PROVING_MAX_POST_SETTLE_HOLDS:
+          return f'held {self._ls2_proving_holds} frames in the first {PROVING_FRAMES}'
+        return None
+
+      if self._holds_in_a_row >= HOLDS_IN_A_ROW:
+        return f'held {self._holds_in_a_row} frames in a row'
+      if len(self._holds) > LS2_LIVE_HOLDS_ALLOWED:
+        return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
+      return None
+
   def build(client, spec):
     _model_spec_checks(spec)
-    # Native JetlinkModelState owns prepare->send->end, output parsing,
-    # HOLD_FRAME measured from warp start, and _note_hold().
-    return JetlinkModelState(client, spec, warp, face=face,
-                             log=cloudlog, event=cloudlog.event)
+    return LS2JetlinkModelState(client, spec, warp, face=face,
+                                log=cloudlog, event=cloudlog.event)
 
   cloudlog.warning('xnor-jetlink: native Jetlink client + exact 0.11.2 modeld warp staged; stock fallback retained; parity validation required')
   return JoiningModelState(_Small(small_model, normalize_stock_views=True), connect, build,
