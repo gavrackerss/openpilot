@@ -41,6 +41,7 @@ jobs:
           git -C opendbc_repo diff --exit-code -- opendbc/safety
           git -C panda diff --exit-code
           python3 -m compileall -q opendbc_repo/opendbc/car/tesla openpilot/selfdrive/controls openpilot/selfdrive/car
+          python3 integration/v1/host_checks.py
       - uses: astral-sh/setup-uv@v6
       - name: Install desktop dependencies
         run: |
@@ -63,6 +64,31 @@ jobs:
           from openpilot.system.manager import process_config
           print("Loaded Tesla classes and process configuration")
           PY
+      - name: Construct Tesla interfaces with temporary parameters
+        run: |
+          export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
+          .venv/bin/python integration/v1/tesla_probe.py
+      - name: Check native XNOR F4 and H7 builds without flashing
+        if: always()
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed
+          git -C opendbc_repo diff --exit-code -- opendbc/safety
+          git -C panda diff --exit-code
+      - name: Sound, selector and UI imports
+        if: always()
+        run: |
+          export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
+          .venv/bin/python - <<'PY'
+          from openpilot.selfdrive.ui.tests.test_xnor_sound_preferences import test_xnor_start_stop_mute_only, test_xnor_prompt_mute_only
+          test_xnor_start_stop_mute_only()
+          test_xnor_prompt_mute_only()
+          from openpilot.selfdrive.ui.layouts.settings import models, tesla, osm
+          from openpilot.selfdrive.ui.onroad import hud_renderer
+          from openpilot.selfdrive.ui.mici.onroad import hud_renderer as mici_hud
+          print("Imported XNOR panels and both HUDs")
+          PY
+          .venv/bin/python tests/test_xnor_jetlink_selection.py
       - name: Static checks on integrated files
         if: always()
         run: |
