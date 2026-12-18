@@ -1,0 +1,61 @@
+--- a/panda/board/drivers/bxcan.h
++++ b/panda/board/drivers/bxcan.h
+@@ -154,7 +154,7 @@
+ 
+     // forwarding
+     mpu_safety_open();
+-    int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
++    int bus_fwd_num = safety_fwd_hook_packet(bus_number, &to_push);
+     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+     mpu_safety_close();
+     if (bus_fwd_num >= 0) {
+--- a/panda/board/drivers/fdcan.h
++++ b/panda/board/drivers/fdcan.h
+@@ -198,7 +198,7 @@
+ 
+     // forwarding
+     mpu_safety_open();
+-    int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
++    int bus_fwd_num = safety_fwd_hook_packet(bus_number, &to_push);
+     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+     mpu_safety_close();
+     if (bus_fwd_num >= 0) {
+--- a/opendbc_repo/opendbc/safety/declarations.h
++++ b/opendbc_repo/opendbc/safety/declarations.h
+@@ -419,6 +419,7 @@
+   const safety_hooks *hooks;
+ } safety_hook_config;
+ 
++int safety_fwd_hook_packet(int bus_num, const CANPacket_t *packet);
+ int safety_fwd_hook(int bus_num, int addr);
+ int set_safety_hooks(uint16_t mode, uint16_t param);
+ 
+--- a/opendbc_repo/opendbc/safety/safety.h
++++ b/opendbc_repo/opendbc/safety/safety.h
+@@ -429,6 +429,26 @@
+   return destination_bus;
+ }
+ 
++// Read-only carrier boundary for offline Hybrid replay. No payload substitution.
++static int legacy_packet_destination(int bus_num, const CANPacket_t *packet) {
++  int destination = fwd_hook_copy(bus_num, packet->addr);
++  if (packet->addr == 0x659U) {
++    destination = -1;
++  }
++  return destination;
++}
++
++int safety_fwd_hook_packet(int bus_num, const CANPacket_t *packet) {
++  if (safety_setup.current_safety_mode != SAFETY_TESLA_LEGACY) {
++    return safety_fwd_hook(bus_num, packet->addr);
++  }
++  current_copy = &safety_b;
++  int destination_b = legacy_packet_destination(bus_num, packet);
++  current_copy = &safety_a;
++  int destination_a = legacy_packet_destination(bus_num, packet);
++  return safety_redundancy_check(destination_a == destination_b) ? destination_a : -1;
++}
++
+ // 1Hz safety function called by main
+ void safety_tick(void) {
+   safety_ts = microsecond_timer_get();

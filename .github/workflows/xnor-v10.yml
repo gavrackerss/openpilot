@@ -72,6 +72,14 @@ jobs:
           scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed
           git -C opendbc_repo diff --exit-code -- opendbc/safety
           git -C panda diff --exit-code
+      - name: Compile isolated Hybrid packet gate on F4 and H7
+        if: always()
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          git apply --check integration/v1/hybrid-firmware.patch
+          git apply integration/v1/hybrid-firmware.patch
+          python3 integration/v1/packet_checks.py
+          scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed
       - name: Sound, selector and UI imports
         if: always()
         run: |
