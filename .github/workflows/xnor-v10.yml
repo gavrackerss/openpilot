@@ -26,6 +26,7 @@ jobs:
           PY
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
+          python3 integration/v1/panda_recovery_test.py
       - name: Get pinned dependencies
         run: git submodule update --init --depth 1
       - name: Assemble Tesla host code in disposable checkout only
@@ -46,12 +47,12 @@ jobs:
       - name: Install desktop dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libusb-1.0-0-dev libcapnp-dev capnproto
+          sudo apt-get install -y libusb-1.0-0-dev libcapnp-dev capnproto libgl1 libegl1 libgles2 libxkbcommon0
           uv sync --frozen --all-extras
       - name: Build messaging and pandad
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
-          scons -j3 --minimal openpilot/selfdrive/pandad/pandad openpilot/common openpilot/cereal
+          scons -j3 --minimal openpilot/selfdrive/pandad/pandad openpilot/common openpilot/cereal msgq_repo openpilot/selfdrive/controls/lib/longitudinal_mpc_lib
       - name: Check offline warp and host imports
         run: |
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
@@ -89,6 +90,7 @@ jobs:
           print("Imported XNOR panels and both HUDs")
           PY
           .venv/bin/python tests/test_xnor_jetlink_selection.py
+          .venv/bin/python integration/v1/preference_checks.py
       - name: Static checks on integrated files
         if: always()
         run: |

@@ -4,12 +4,33 @@ import platform
 
 from opendbc.car.structs import car
 from openpilot.common.params import Params
+from openpilot.jetlink_selection import OFF, selected
 from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
 # Custom runners stay offline pending 1.0 tensor and timing qualification.
+_requested_jetlink = None
+
+
+def native_model_session(started: bool, params: Params, CP: car.CarParams) -> bool:
+  """Latch the preference once for diagnostics. Only the native runner is qualified."""
+  global _requested_jetlink
+  if not started:
+    _requested_jetlink = None
+    return False
+  if _requested_jetlink is None:
+    try:
+      _requested_jetlink = selected(params)
+    except Exception as exc:
+      print(f"Could not read Jetlink preference: {exc!r}")
+      _requested_jetlink = OFF
+    if _requested_jetlink != OFF:
+      print(f"Jetlink {_requested_jetlink} saved for offline evaluation. Running native 1.0 modeld.")
+  return True
+
+
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
 
@@ -97,7 +118,7 @@ procs = [
   PythonProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
-  PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
+  PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", native_model_session),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
