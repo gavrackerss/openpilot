@@ -65,9 +65,17 @@ Run `python3 integration/v1/check_register.py` to verify coverage. Run the same 
 - [Compiled host smoke](https://github.com/gavrackerss/openpilot/actions/runs/50337870709) compiled pandad with the 1.0 heartbeat flag and loaded the patched host classes. The synthetic warp tests check packing and error handling. No device output was captured.
 - [Extended check](https://github.com/gavrackerss/openpilot/actions/runs/50338278617) compiled the unmodified XNOR F4 and H7 firmware. It also exposed a missing msgq extension in the host test build. Do not treat this run as a successful end-to-end test.
 
+### Steering, Hybrid, sunnypilot and Jetlink
+
+[Host and carrier checks](https://github.com/gavrackerss/openpilot/actions/runs/50342974606) exercised the HW2 controller against the Model S HW3 formula for both signs at 201 speeds. The angle and per-frame limits use the continuous vehicle model. Interpolation in the lane positioning code still shapes its requested target. The firmware replay now exercises the compiled Panda checks separately. It tests accepted legacy requests and excessive steps without altering any limits.
+
+The isolated firmware patch consumes private carriers, tracks 150 ms and 250 ms request expiry in both copies, and classifies stock legacy DAS braking frames before forwarding. No ownership transfer or template substitution is enabled. The C replay exercises synthetic frames, including first AEB, release, malformed length, relay failure and disagreement. Recorded dual-Panda handover remains outstanding.
+
+The session selector verifies hashes and restricts downloaded execution to a build-specific allowlist, currently empty. The native 1.0 model remains the only enabled onroad runner. Jetlink adapters now use packed warp inputs, one-shot local reuse, and both sides of each rotating state pair. The packed path leaves early camera submission disabled pending timing data. CPU allocations test mapping and reset only. They provide no Pixel or QCOM parity evidence.
+
 ## Remaining integration boundaries
 
-1. The old packet-aware forwarding path cannot be transplanted over the 1.0 dual-copy state. Both safety copies must agree on forwarding, contents, state transitions and fault handling. Keep real AEB priority, invalid-template rejection, expiry, reset and independent hardware review in scope. No custom firmware is included in this candidate.
+1. The old packet-aware forwarding path cannot be transplanted over the 1.0 dual-copy state. Both safety copies must agree on forwarding, contents, state transitions and fault handling. Keep real AEB priority, invalid-template rejection, expiry, reset and independent hardware review in scope. The separate hybrid-firmware.patch builds in CI only. It observes requests without granting ownership. The pinned firmware remains unchanged.
 2. Native 1.0 Autospeed owns planning. The host patch includes the Tesla stalk mapping and V231 cruise bridge. The old DEC, V232 release and low-speed turn guard still require a recorded comparison against AccelBoost and CurveSpeed. Do not enable them as a second planner.
 3. The 1.0 capture path packs road and wide NV12 frames into the resident model's buffers. The legacy live adapters have no modeld attachment. CTM V2 and LS2 require separate 64-frame tests, exact engine checks, NPU telemetry, lag, dropout and reset evidence. No offline setting enables vehicle operation.
 4. Manual sign controls and stored settings cannot establish Tesla behaviour until the controller and safety paths are integrated. UK camera speed recognition and the legacy cold-start overrides remain unavailable. The native four-line renderers do not establish a separate extra-lines toggle.

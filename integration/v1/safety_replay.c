@@ -1,0 +1,95 @@
+// Host-only tests with the pinned XNOR safety implementation and simulated clock.
+#include <assert.h>
+#include <math.h>
+#include "opendbc/safety/tests/libsafety/safety.c"
+
+static void reset_mode(uint16_t mode) {
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, mode) == 0);
+  assert(safety_states_equal() && !safety_redundancy_fault);
+  assert(!safety.hybrid_v221_requested && !safety.hybrid_v229_requested);
+}
+
+static void test_carrier(void) {
+  CANPacket_t carrier = {.addr=0x659, .data_len_code=8, .data={[4]=0x40, [5]=0x48}};
+  CANPacket_t other = {.addr=0x123, .data_len_code=8};
+  reset_mode(16);
+  timer_cnt = UINT32_MAX - 90000U;
+  assert(!safety_tx_hook(&carrier));
+  assert(safety.hybrid_v221_requested && safety.hybrid_v229_requested && !safety.controls_allowed);
+  assert(safety_fwd_hook_packet(0, &carrier) == -1);
+  assert(safety_fwd_hook_packet(2, &carrier) == -1);
+  assert(safety_states_equal());
+  timer_cnt += 150001U;
+  (void)safety_rx_hook(&other);
+  assert(!safety.hybrid_v221_requested && safety.hybrid_v229_requested);
+  timer_cnt += 100000U;
+  (void)safety_rx_hook(&other);
+  assert(!safety.hybrid_v221_requested && !safety.hybrid_v229_requested);
+  assert(!safety_tx_hook(&carrier));
+  carrier.data[5] |= 1U;
+  assert(!safety_tx_hook(&carrier));
+  assert(!safety.hybrid_v221_requested && !safety.hybrid_v229_requested);
+  assert(safety_states_equal() && !safety.controls_allowed);
+}
+
+static void test_steer(int speed_mm, int angle, int previous, bool expected) {
+  reset_mode(16);
+  SAFETY_SET(controls_allowed, true);
+  SAFETY_SET(vehicle_speed.min, speed_mm);
+  SAFETY_SET(vehicle_speed.max, speed_mm);
+  SAFETY_SET(desired_angle_last, previous);
+  unsigned raw = (unsigned)(16384 + angle);
+  CANPacket_t packet = {.addr=0x488, .data_len_code=4, .data={raw >> 8, raw & 255U, 0x40}};
+  bool allowed = safety_tx_hook(&packet);
+  if (allowed != expected) fprintf(stderr, "unexpected steer decision speed=%d angle=%d previous=%d\n", speed_mm, angle, previous);
+  assert(allowed == expected && safety_states_equal());
+}
+
+static void test_aeb(uint16_t mode, unsigned address) {
+  reset_mode(mode);
+  CANPacket_t packet = {.addr=address, .bus=2, .data_len_code=8, .data={[2]=1}};
+  bool valid = false;
+  assert(safety_receive_packet(2, &packet, &valid) == 0 && valid);
+  assert(safety.tesla_stock_aeb && safety_states_equal());
+  assert(safety_fwd_hook_packet(2, &packet) == 0);
+  packet.data_len_code = 3;
+  assert(safety_receive_packet(2, &packet, &valid) == -1 && !valid);
+  packet.data_len_code = 8;
+  packet.bus = 0;
+  assert(!safety_tx_hook(&packet));
+  packet.bus = 2;
+  packet.data[2] = 0;
+  assert(safety_receive_packet(2, &packet, &valid) == -1 && valid);
+  assert(!safety.tesla_stock_aeb && safety_states_equal());
+  packet.data[2] = 1;
+  SAFETY_SET(relay_malfunction, true);
+  assert(safety_receive_packet(2, &packet, &valid) == -1);
+  printf("Stock AEB 0x%x mode %u first frame, release, malformed and relay checks passed\n", address, mode);
+}
+
+int main(void) {
+  test_carrier();
+  for (int i=0; i<=200; ++i) {
+    double v = fmax(1., i/4.);
+    double cap = (3.+9.81*.06)*15.*2.96*(1.+0.0005666493436310427*v*v)*180./(M_PI*v*v);
+    for (int sign=-1; sign<=1; sign+=2) {
+      int maximum = sign*(int)round(10.*fmin(360.,cap));
+      int step = sign*(int)round(10.*fmin(5.,.02*cap));
+      test_steer(250*i, step, 0, true);
+      test_steer(250*i, maximum, maximum, true);
+      if (i >= 80) test_steer(250*i, sign*1000, 0, false);
+    }
+  }
+  puts("Panda accepted 804 legacy steering vectors and rejected 242 excessive steps");
+  for (int flags=1; flags<=193; flags+=64) {
+    test_aeb(flags | 16 | 4, 0x2bf);
+    test_aeb(flags | 32 | 4, 0x2bf);
+    test_aeb(flags | 8, 0x2b9);
+  }
+  reset_mode(16);
+  CANPacket_t other = {.addr=0x123, .data_len_code=8};
+  safety_b.state.relay_malfunction = true;
+  assert(safety_fwd_hook_packet(0, &other) == -1);
+  assert(safety_redundancy_fault && current_copy == &safety_a);
+  puts("Dual-copy fault injection passed");
+}

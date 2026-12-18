@@ -1,25 +1,31 @@
 --- a/panda/board/drivers/bxcan.h
 +++ b/panda/board/drivers/bxcan.h
-@@ -154,7 +154,7 @@
+@@ -154,8 +154,9 @@
  
      // forwarding
      mpu_safety_open();
 -    int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
-+    int bus_fwd_num = safety_fwd_hook_packet(bus_number, &to_push);
-     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+-    safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
++    bool rx_valid = false;
++    int bus_fwd_num = safety_receive_packet(bus_number, &to_push, &rx_valid);
++    safety_rx_invalid += rx_valid ? 0U : 1U;
      mpu_safety_close();
      if (bus_fwd_num >= 0) {
+       CANPacket_t to_send;
 --- a/panda/board/drivers/fdcan.h
 +++ b/panda/board/drivers/fdcan.h
-@@ -198,7 +198,7 @@
+@@ -198,8 +198,9 @@
  
      // forwarding
      mpu_safety_open();
 -    int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
-+    int bus_fwd_num = safety_fwd_hook_packet(bus_number, &to_push);
-     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+-    safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
++    bool rx_valid = false;
++    int bus_fwd_num = safety_receive_packet(bus_number, &to_push, &rx_valid);
++    safety_rx_invalid += rx_valid ? 0U : 1U;
      mpu_safety_close();
      if (bus_fwd_num >= 0) {
+       CANPacket_t to_send;
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
 @@ -332,6 +332,9 @@
@@ -32,11 +38,12 @@
    bool tesla_stock_lkas;
    bool tesla_stock_lkas_prev;
    // Only Summon is currently supported due to Autopark not setting Autopark state properly
-@@ -419,6 +422,7 @@
+@@ -419,6 +422,8 @@
    const safety_hooks *hooks;
  } safety_hook_config;
  
 +int safety_fwd_hook_packet(int bus_num, const CANPacket_t *packet);
++int safety_receive_packet(int bus_num, const CANPacket_t *packet, bool *valid);
  int safety_fwd_hook(int bus_num, int addr);
  int set_safety_hooks(uint16_t mode, uint16_t param);
  
@@ -96,7 +103,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -429,6 +461,26 @@
+@@ -429,6 +461,47 @@
    return destination_bus;
  }
  
@@ -118,6 +125,27 @@
 +  current_copy = &safety_a;
 +  int destination_a = legacy_packet_destination(bus_num, packet);
 +  return safety_redundancy_check(destination_a == destination_b) ? destination_a : -1;
++}
++
++// Preserve normal order except for the stock DAS_control stream. Classify
++// the current emergency-braking frame before applying native forwarding.
++int safety_receive_packet(int bus_num, const CANPacket_t *packet, bool *valid) {
++  const bool das = (safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++                   (safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) &&
++                   (bus_num == 2) && (packet->addr == safety_setup.tesla_legacy_das_control_msg);
++  int destination = -1;
++  if (das) {
++    *valid = (packet->bus == 2U) && (packet->data_len_code == 8U) &&
++             (packet->extended == 0U) && (packet->fd == 0U) &&
++             (packet->returned == 0U) && (packet->rejected == 0U) && safety_rx_hook(packet);
++    if (*valid) {
++      destination = safety_fwd_hook_packet(bus_num, packet);
++    }
++  } else {
++    destination = safety_fwd_hook_packet(bus_num, packet);
++    *valid = safety_rx_hook(packet);
++  }
++  return destination;
 +}
 +
  // 1Hz safety function called by main

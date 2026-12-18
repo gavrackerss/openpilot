@@ -360,7 +360,7 @@ _FAST_RESET_BUDGET_MS = 50.0
 
 
 def _prepare_small_reset(small):
-  """Prepare a bounded, allocation-free 0.11.2 QCOM history reset.
+  """Prepare direct mappings for a bounded resident history reset.
 
   The resident QCOM model is idle while remote Jetlink authority is active.
   Its recurrent queue buffers are already realized and QCOM's allocator exposes
@@ -390,16 +390,24 @@ def _prepare_small_reset(small):
   for name, tensor in queues.items():
     if tensor is None:
       raise RuntimeError(f"Local 0.11.2 history queue missing: {name}")
-    buf = tensor.uop.base.buffer
-    if buf is None or not buf.is_initialized():
-      raise RuntimeError(f"Local 0.11.2 history buffer not initialized: {name}")
-
-    # Pinned Tinygrad QCOM allocations are CPU mapped. no_sync=True is safe at
-    # this boundary because the resident model is not executing while Jetlink
-    # owns authority; the next local run happens only after reset completes.
-    view = buf.as_memoryview(force_zero_copy=True, no_sync=True).cast("B")
+    if hasattr(small, "state_pairs"):
+      buf = tensor._buffer()
+      if not buf.is_allocated():
+        raise RuntimeError(f"Unallocated resident buffer {name}")
+      # 1.0 as_memoryview(allow_zero_copy=True) may silently return a copy.
+      # Require a direct mapping before caching views for both rotating roles.
+      buf.allocator.dev.synchronize()
+      mapped = buf._host_mv()
+      if mapped is None:
+        raise RuntimeError(f"No direct host mapping for {name}")
+      view = mapped.cast("B")
+    else:
+      buf = tensor.uop.base.buffer
+      if buf is None or not buf.is_initialized():
+        raise RuntimeError(f"Uninitialized legacy buffer {name}")
+      view = buf.as_memoryview(force_zero_copy=True, no_sync=True).cast("B")
     if view.readonly or view.nbytes != buf.nbytes:
-      raise RuntimeError(f"Local 0.11.2 history buffer is not writable zero-copy memory: {name}")
+      raise RuntimeError(f"History buffer is not writable zero-copy memory: {name}")
 
     zeros = zeros_by_size.setdefault(view.nbytes, bytes(view.nbytes))
     prepared[name] = (view, zeros)

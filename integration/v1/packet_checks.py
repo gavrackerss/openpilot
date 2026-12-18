@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 
 source = Path("opendbc_repo/opendbc/safety/safety.h").read_text()
-gate = source[source.index("static int legacy_packet_destination"):source.index("// 1Hz safety function called by main")]
+gate = source[source.index("static int legacy_packet_destination"):source.index("// Preserve normal order")]
 test = """
 #include <assert.h>
 #include <stdbool.h>

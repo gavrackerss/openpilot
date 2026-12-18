@@ -10,21 +10,23 @@ from jetlink.openpilot.model_state import JetlinkModelState
 assert callable(sunny.main)
 
 
+from tinygrad import Tensor
+
+
 def tensor():
-  data = bytearray([11] * 4)
-  buf = NS(nbytes=4, is_initialized=lambda: True, as_memoryview=lambda **kw: memoryview(data))
-  return NS(shape=(4,), dtype=np.uint8, data=data, uop=NS(base=NS(buffer=buf)))
+  return Tensor(np.full(16, 11, dtype=np.uint8), device="CPU").realize()
 
 
 pairs = {f'q{i}': f'next_q{i}' for i in range(3)}
 resident = NS(state_pairs=pairs, input_queues={k: tensor() for k in pairs}, outputs={k: tensor() for k in pairs.values()},
               npy={'desire': np.ones(8)}, prev_desire=np.ones(8))
+assert all((t.numpy() == 11).all() for t in [*resident.input_queues.values(), *resident.outputs.values()])
 assert len(_prepare_small_reset(resident)) == 6
 for k, nxt in pairs.items():
   resident.input_queues[k], resident.outputs[nxt] = resident.outputs[nxt], resident.input_queues[k]
 _reset_small(resident)
 assert not resident.prev_desire.any() and not resident.npy['desire'].any()
-assert all(not any(t.data) for t in [*resident.input_queues.values(), *resident.outputs.values()])
+assert all(not t.numpy().any() for t in [*resident.input_queues.values(), *resident.outputs.values()])
 
 events = []
 warp = NS(shape=(2, 6, 128, 256), dtype=dtypes.uint8, device='QCOM')
