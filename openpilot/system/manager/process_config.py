@@ -9,6 +9,7 @@ from openpilot.system.manager.process import PythonProcess, NativeProcess, Daemo
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
+# Custom runners stay offline pending 1.0 tensor and timing qualification.
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
 
@@ -61,6 +62,17 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+
+def tesla_v275_shadow(started: bool, params: Params, CP: car.CarParams) -> bool:
+  """0.11.1 V275 contract: passive shadow is mutually exclusive with the live vision-speed-limit path."""
+  try:
+    return bool(started and getattr(CP, "brand", "") == "tesla" and
+                not params.get_bool("VisionSpeedLimitDetection") and
+                os.path.isfile("/data/V275_Shadow/ENABLED"))
+  except Exception:
+    return False
+
+
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
@@ -93,7 +105,9 @@ procs = [
   PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run),
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
+  PythonProcess("v275shadowd", "openpilot.selfdrive.v275_shadow_manager", tesla_v275_shadow),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
+  NativeProcess("mapd", "selfdrive", ["./mapd"], always_run, enabled=COMMA_HARDWARE),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
   PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
@@ -116,6 +130,8 @@ procs = [
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
+  # Offroad-only catalogue/download manager. No custom model runner is started onroad.
+  PythonProcess("models_manager", "openpilot.sunnypilot.models.manager", only_offroad),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),
 
   # debug procs

@@ -2,22 +2,55 @@ name: XNOR 1.0 offline integration
 on:
   push:
     branches: [integration/xnor-v1.0]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with:
-          filter: blob:none
-          fetch-depth: 1
-      - name: Check fork inventory and modes
+      - name: Verify pinned XNOR base and 50 acceptance rows
         run: |
           set -eu
-          git fetch --no-tags --filter=blob:none --depth=1 origin 122dc2ce03c5d0591d742be07c4ba0c76ec77980 44be035782288ed94d1a15116907cc08c0a7c83d
-          git diff --no-renames --raw --no-abbrev 44be035782288ed94d1a15116907cc08c0a7c83d 122dc2ce03c5d0591d742be07c4ba0c76ec77980 | awk '$5=="A" && $6 ~ /^(jetlink\/|openpilot\/|tests\/|tools\/|selfdrive\/)/ {print $2,$4,$6}'
-          git ls-tree -r HEAD openpilot | grep -E '(controlsd|selfdrived|modeld|card|soundd|longitudinal_planner|desire_helper|process_config|cruise|long_mpc|longcontrol)\.py$'
-          git ls-tree HEAD panda opendbc_repo
           grep -F 'COMMA_VERSION "1.0"' openpilot/common/version.h
           grep -F 'AGNOS_VERSION="20.8"' launch_env.sh
+          test "$(git rev-parse HEAD:panda)" = a797998a582bf61aecfd551851039944c87f0973
+          test "$(git rev-parse HEAD:opendbc_repo)" = 6f035f1c761ce31e6c2730835de4e755d8e6527f
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          rows=re.findall(r'^\| (\d+) \|',Path('integration/v1/README.md').read_text(),re.M)
+          assert list(map(int, rows))==list(range(1,51))
+          PY
+          python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
+          python3 tests/test_xnor_v0112_pandad_safety_recovery.py
+      - name: Get pinned dependencies
+        run: git submodule update --init --depth 1
+      - name: Assemble Tesla host code in disposable checkout only
+        run: |
+          set -eu
+          git -C opendbc_repo fetch --depth=1 https://github.com/gavrackerss/opendbc.git 34ddccfefd80ad57d635a98080d3e3652766a1b1
+          git -C opendbc_repo restore --source=FETCH_HEAD -- opendbc/car/tesla/legacy_modules opendbc/car/tesla/carcontroller_native_0112.py opendbc/car/tesla/carstate_native_0112.py
+          git apply --check integration/v1/tesla-host.patch
+          git apply integration/v1/tesla-host.patch
+          git -C opendbc_repo diff --exit-code -- opendbc/safety
+          git -C panda diff --exit-code
+          python3 -m compileall -q opendbc_repo/opendbc/car/tesla openpilot/selfdrive/controls openpilot/selfdrive/car
+      - uses: astral-sh/setup-uv@v6
+      - name: Install desktop dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libusb-1.0-0-dev libcapnp-dev capnproto
+          uv sync --frozen --all-extras
+      - name: Build messaging and pandad
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          scons -j3 --minimal openpilot/selfdrive/pandad/pandad openpilot/common/params_pyx.so
+      - name: Static checks on integrated files
+        if: always()
+        run: |
+          if test -x .venv/bin/ruff; then
+            .venv/bin/ruff check --select F821,F811 openpilot/selfdrive/{car,controls,ui,selfdrived} openpilot/system/manager/process_config.py opendbc_repo/opendbc/car/tesla
+          fi

@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_OFFSET, SH
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
+from openpilot.selfdrive.ui.onroad.manual_speed_limit import ManualSpeedLimitBar
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -107,6 +108,7 @@ class HudRenderer(Widget):
     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
 
     self._torque_bar = TorqueBar()
+    self._manual_speed_limit_bar = ManualSpeedLimitBar()
 
     self._txt_wheel: rl.Texture = gui_app.texture('icons_mici/wheel.png', WHEEL_SIZE, WHEEL_SIZE)
     self._txt_wheel_highlight = glow_highlight_texture('icons_mici/wheel.png', WHEEL_SIZE)
@@ -154,7 +156,19 @@ class HudRenderer(Widget):
 
     car_state = sm['carState']
 
-    set_speed = car_state.vCruiseCluster
+    live_cp = sm["carParams"] if sm.recv_frame["carParams"] >= ui_state.started_frame else None
+    is_tesla = bool(
+      (ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+      or (live_cp is not None and getattr(live_cp, "brand", "") == "tesla")
+    )
+    v_cruise_cluster = car_state.vCruiseCluster
+    if is_tesla:
+      # Tesla must never display the Experimental default 105 km/h (65.2 mph)
+      # when its real cluster set-speed sample is temporarily unavailable.
+      tesla_set_ms = float(car_state.cruiseState.speedCluster)
+      set_speed = tesla_set_ms * CV.MS_TO_KPH if tesla_set_ms > 0.0 else SET_SPEED_NA
+    else:
+      set_speed = v_cruise_cluster
     engaged = sm['selfdriveState'].enabled
     if (set_speed != self.set_speed and engaged) or (engaged and not self._engaged):
       self._set_speed_changed_time = rl.get_time()
@@ -170,7 +184,10 @@ class HudRenderer(Widget):
 
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
+    # Same Tesla live-speed rule as the standard HUD. vEgoCluster can remain
+    # non-zero but stale; longitudinal control and the working 0.11.1 behavior
+    # use live carState.vEgo instead.
+    v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
@@ -187,6 +204,21 @@ class HudRenderer(Widget):
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
     self._draw_steering_wheel(rect)
+
+    # Mici has its own on-road HUD renderer; the standard HUD already renders
+    # this control. Keep the same live V279 speed-sign control available here
+    # so comma devices using the mici path do not silently lose 40/50/60/NSL/X.
+    bar_width = min(760.0, max(520.0, rect.width - 170.0))
+    bar_height = 122.0
+    bar_x = rect.x + (rect.width - bar_width) / 2
+    bar_y = rect.y + rect.height - bar_height - 6
+    self._manual_speed_limit_bar.render(rl.Rectangle(bar_x, bar_y, bar_width, bar_height))
+
+  def manual_speed_limit_contains(self, mouse_pos) -> bool:
+    cp = ui_state.CP
+    if not (ui_state.started and cp is not None and str(getattr(cp, "brand", "")).lower() == "tesla"):
+      return False
+    return rl.check_collision_point_rec(mouse_pos, self._manual_speed_limit_bar.rect)
 
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
     loading = ui_state.chestnut_state == ChestnutState.LOADING

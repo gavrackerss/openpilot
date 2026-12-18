@@ -1,6 +1,7 @@
 import raylib_nb as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
+from openpilot.selfdrive.ui.onroad.manual_speed_limit import ManualSpeedLimitBar
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -63,6 +64,8 @@ class HudRenderer(Widget):
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
 
+    self._manual_speed_limit_bar = ManualSpeedLimitBar()
+
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
     sm = ui_state.sm
@@ -74,7 +77,21 @@ class HudRenderer(Widget):
 
     car_state = sm['carState']
 
-    self.set_speed = car_state.vCruiseCluster
+    live_cp = sm["carParams"] if sm.recv_frame["carParams"] >= ui_state.started_frame else None
+    is_tesla = bool(
+      (ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
+      or (live_cp is not None and getattr(live_cp, "brand", "") == "tesla")
+    )
+    v_cruise_cluster = car_state.vCruiseCluster
+    if is_tesla:
+      # Never fall back to controlsState.deprecated.vCruise on Tesla: in
+      # Experimental Mode that synthetic value is initialized to 105 km/h
+      # (65.2 mph), which can briefly appear as a bogus MAX speed. Prefer the
+      # real Tesla cluster set speed; if unavailable, show no set speed.
+      tesla_set_ms = float(car_state.cruiseState.speedCluster)
+      self.set_speed = tesla_set_ms * CV.MS_TO_KPH if tesla_set_ms > 0.0 else SET_SPEED_NA
+    else:
+      self.set_speed = v_cruise_cluster
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
 
@@ -83,7 +100,10 @@ class HudRenderer(Widget):
 
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
-    v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
+    # Tesla's cluster-speed field can remain non-zero but stale after a speed
+    # transition. Do not permanently latch the HUD onto it: carState.vEgo is
+    # the live speed used by longitudinal control and matched 0.11.1 behavior.
+    v_ego = car_state.vEgo if is_tesla else (v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo)
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
@@ -103,6 +123,16 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_current_speed(rect)
+
+    # V279 live Tesla speed-limit controls. Transparent sign artwork preserves
+    # the road view; the invisible hit targets remain large enough for on-road use.
+    bar_width = min(900.0, max(650.0, rect.width - 260.0))
+    bar_x = rect.x + (rect.width - bar_width) * 0.5
+    bar_y = rect.y + rect.height - 175
+    self._manual_speed_limit_bar.render(rl.Rectangle(bar_x, bar_y, bar_width, 132))
+
+  def user_interacting(self) -> bool:
+    return self._manual_speed_limit_bar.is_pressed
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
