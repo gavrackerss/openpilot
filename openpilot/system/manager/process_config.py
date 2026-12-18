@@ -10,25 +10,50 @@ from openpilot.system.manager.process import PythonProcess, NativeProcess, Daemo
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
-# Custom runners stay offline pending 1.0 tensor and timing qualification.
+# Populate only after offline qualification on this build. A cached 0.11.2
+# selection or a user-editable Params flag cannot qualify a runner.
+_QUALIFIED_V10_BUNDLES: frozenset[str] = frozenset()
 _requested_jetlink = None
+_use_sunny = False
+
+
+def verified_sunny_bundle(params: Params) -> bool:
+  if not _QUALIFIED_V10_BUNDLES:
+    return False
+  import hashlib
+  import json
+  from openpilot.cereal import custom
+  from openpilot.sunnypilot.models.helpers import get_active_model_runner
+
+  raw = params.get("ModelManager_ActiveBundle")
+  bundle = json.loads(raw) if isinstance(raw, bytes) else raw
+  if not isinstance(bundle, dict) or not bundle:
+    return False
+  encoded = json.dumps(bundle, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+  if hashlib.sha256(encoded).hexdigest() not in _QUALIFIED_V10_BUNDLES:
+    return False
+  runner = get_active_model_runner(params, force_check=True)
+  return runner == int(custom.ModelManagerSP.Runner.tinygrad) and params.get("ModelManager_ActiveBundle") == raw
+
+
+def sunny_model_session(started: bool, params: Params, CP: car.CarParams) -> bool:
+  global _requested_jetlink, _use_sunny
+  if not started:
+    _requested_jetlink, _use_sunny = None, False
+  elif _requested_jetlink is None:
+    try:
+      _requested_jetlink = selected(params)
+      _use_sunny = COMMA_HARDWARE and _requested_jetlink == OFF and verified_sunny_bundle(params)
+    except Exception as exc:
+      print(f"Using native model after runner selection error {exc!r}")
+      _requested_jetlink, _use_sunny = OFF, False
+    if _requested_jetlink != OFF:
+      print(f"Jetlink {_requested_jetlink} saved for offline evaluation. Running native 1.0 modeld.")
+  return _use_sunny
 
 
 def native_model_session(started: bool, params: Params, CP: car.CarParams) -> bool:
-  """Latch the preference once for diagnostics. Only the native runner is qualified."""
-  global _requested_jetlink
-  if not started:
-    _requested_jetlink = None
-    return False
-  if _requested_jetlink is None:
-    try:
-      _requested_jetlink = selected(params)
-    except Exception as exc:
-      print(f"Could not read Jetlink preference: {exc!r}")
-      _requested_jetlink = OFF
-    if _requested_jetlink != OFF:
-      print(f"Jetlink {_requested_jetlink} saved for offline evaluation. Running native 1.0 modeld.")
-  return True
+  return not sunny_model_session(started, params, CP) and started
 
 
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -118,6 +143,7 @@ procs = [
   PythonProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
+  NativeProcess("modeld_tinygrad", "openpilot/sunnypilot/modeld_v2", ["./modeld"], sunny_model_session, enabled=COMMA_HARDWARE),
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", native_model_session),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),

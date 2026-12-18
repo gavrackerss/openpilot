@@ -223,6 +223,12 @@ class JetlinkModelState:
     if send:
       self._event("jetlinkSend", nonce=self.client.nonce, frame=self._frame_id, totals=self.client.t.send_totals.copy(), **send)
 
+  def _start_warp(self, bufs, transforms):
+    if hasattr(self.warp, 'start_buffers'):
+      self.warp.start_buffers(bufs, transforms)
+    else:
+      self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+
   def prepare(self, bufs: dict, transforms: dict[str, np.ndarray], inputs: dict[str, np.ndarray]) -> None:
     """Take this frame up: start the warp, and while the GPU runs it, read
     what the host has answered so far (a held frame's late reply) and pack
@@ -243,10 +249,10 @@ class JetlinkModelState:
         # its thread is gone with the reason: nothing left to ask each frame, or to stop
         self.ahead = None
     if early is None:
-      self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+      self._start_warp(bufs, transforms)
     elif getattr(early, 'output', None) is not None:
       # a verifying run (ahead.verifying): the warp again, the way it always was, against what went ahead
-      self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+      self._start_warp(bufs, transforms)
       self.warp.wait()
       self.ahead.compare(early, self.warp.output)
     t1 = time.perf_counter()
@@ -266,7 +272,7 @@ class JetlinkModelState:
     except Exception:
       if early is None:
         try:
-          self.warp.wait()
+          getattr(self.warp, "abort", self.warp.wait)()
         except Exception:
           self._log.exception("jetlink: failed to synchronize aborted camera warp")
       raise

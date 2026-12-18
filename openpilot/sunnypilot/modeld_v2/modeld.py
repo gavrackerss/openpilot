@@ -297,7 +297,7 @@ def main(demo: bool = False):
 
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration",
-                  "driverMonitoringState", "carControl", "lateralDelay"])
+                  "driverMonitoringState", "carControl", "controlsState", "lateralDelay"])
   params = Params()
   publish_state = PublishState()
 
@@ -387,6 +387,8 @@ def main(demo: bool = False):
       driving_msg = messaging.new_message("drivingModelData")
       pose_msg = messaging.new_message("cameraOdometry")
 
+      if not sm["carControl"].latActive:
+        prev_action.desiredCurvature = sm["controlsState"].curvature
       action = model.action(output, prev_action, lat_action_t, long_action_t, v_ego)
       prev_action = action
       fill_model_msg(model_msg, output, action, publish_state,

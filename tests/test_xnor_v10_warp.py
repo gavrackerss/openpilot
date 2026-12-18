@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from openpilot.jetlink_recorded_warp import RecordedWarp
+from openpilot.jetlink_recorded_warp import PackedWarp, RecordedWarp
 
 
 class TestCapture(unittest.TestCase):
@@ -37,6 +37,31 @@ class TestCapture(unittest.TestCase):
       with self.assertRaises(ValueError):
         RecordedWarp(self.model).run_arrays(*args)
     self.assertFalse(self.calls)
+
+  def test_packed_lifetime(self):
+    warp = PackedWarp(self.model)
+    names = self.model.vision_input_names
+    args = dict(zip(names, self.args[:2])), dict(zip(names, self.args[2:]))
+    warp.start_buffers(*args)
+    with self.assertRaises(RuntimeError):
+      warp.start_buffers(*args)
+    self.assertIsNone(warp.take_local_warp())
+    warp.wait()
+    np.testing.assert_array_equal(self.frames, self.args[:2])
+    np.testing.assert_array_equal(self.tfm, self.args[2:])
+    self.assertIsNotNone(warp.take_local_warp())
+    self.assertIsNone(warp.take_local_warp())
+    with self.assertRaises(RuntimeError):
+      warp.wait()
+    warp.start_buffers(*args)
+    warp.abort()
+    self.assertIsNone(warp.take_local_warp())
+    warp.start_buffers(*args)
+    warp.wait()
+    with self.assertRaises(ValueError):
+      warp.start_buffers(args[0], dict(args[1], img=np.zeros(2)))
+    self.assertIsNone(warp.take_local_warp())
+    self.assertEqual(self.calls, ['copy', 'warp'] * 3)
 
   def test_reject_output(self):
     self.output = self.output[:1]

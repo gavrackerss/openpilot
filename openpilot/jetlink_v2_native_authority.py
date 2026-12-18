@@ -128,7 +128,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
   _prepare_small_reset(small_model)
   face = _clarity_v2_model_face()
-  warp = NativeModeldWarp(small_model)
+  if hasattr(small_model, "packed_input"):
+    from openpilot.jetlink_recorded_warp import PackedWarp
+    warp = PackedWarp(small_model)
+  else:
+    warp = NativeModeldWarp(small_model)
 
   # Jetlink 0.10.4 can warp/send the next camera image before camerad publishes
   # the complete frame. Keep these subscribers for the life of modeld; the
@@ -156,7 +160,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
           time.sleep(0.05)
       return clients[0], clients[-1]
 
-  cameras = jetlink_ahead.prepare(_AheadAdapter(), warp, cloudlog)
+  cameras = None if hasattr(warp, "start_buffers") else jetlink_ahead.prepare(_AheadAdapter(), warp, cloudlog)
 
   def connect(should_stop=None):
     if should_stop is not None and should_stop():

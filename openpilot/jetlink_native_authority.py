@@ -356,7 +356,11 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
   face = stock.model_face()
   # Match Zoompilot/Clarity's architecture: preprocessing stays on the comma
   # and uses the fork's own compiled modeld warp. No parallel V5.8 warp math.
-  warp = NativeModeldWarp(small_model)
+  if hasattr(small_model, "packed_input"):
+    from openpilot.jetlink_recorded_warp import PackedWarp
+    warp = PackedWarp(small_model)
+  else:
+    warp = NativeModeldWarp(small_model)
 
   def connect(should_stop=None):
     if should_stop is not None and should_stop():

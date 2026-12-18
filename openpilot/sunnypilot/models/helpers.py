@@ -216,7 +216,7 @@ def get_active_model_runner(params: Params | None = None, force_check: bool = Fa
   raw = params.get('ModelManager_ActiveBundle')
   stored_cache = params.get('ModelRunnerTypeCache')
 
-  if raw == _RUNNER_EVALUATED_RAW and _RUNNER_EVALUATED_RESULT is not None and stored_cache is not None:
+  if not force_check and raw == _RUNNER_EVALUATED_RAW and _RUNNER_EVALUATED_RESULT is not None and stored_cache is not None:
     runner = _RUNNER_EVALUATED_RESULT
   else:
     runner = int(custom.ModelManagerSP.Runner.stock)

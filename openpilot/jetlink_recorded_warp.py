@@ -26,3 +26,47 @@ class RecordedWarp:
     if warped.shape != (2, 6, 128, 256) or warped.dtype != np.uint8:
       raise ValueError(f"Unqualified Jetlink layout {warped.shape} {warped.dtype}")
     return warped.copy()
+
+
+class PackedWarp(RecordedWarp):
+  """Offline Jetlink enqueue/wait adapter for the 1.0 packed native warp."""
+  def __init__(self, model):
+    super().__init__(model)
+    self.output = np.empty((2, 6, 128, 256), dtype=np.uint8)
+    self._pending = self._local = None
+
+  def start_buffers(self, bufs, transforms):
+    if self._pending is not None:
+      raise RuntimeError("Warp still in flight")
+    self._local = None
+    images = [np.frombuffer(bufs[k].data, dtype=np.uint8, count=self.model.frame_copy_size)
+              for k in self.model.vision_input_names]
+    matrices = np.asarray([transforms[k] for k in self.model.vision_input_names], dtype=np.float32)
+    if matrices.shape != (2, 3, 3) or not np.isfinite(matrices).all():
+      raise ValueError("Invalid camera transforms")
+    for i, image in enumerate(images):
+      np.copyto(self.model.frames[i], image)
+    self.model.npy['tfm'][:] = matrices
+    self.model.copy_inputs()
+    self._pending = self.model.run_warp(**self.model.warp_inputs)
+
+  def wait(self):
+    pending, self._pending = self._pending, None
+    if pending is None:
+      raise RuntimeError("No pending warp")
+    value = pending.numpy()
+    if value.dtype != self.output.dtype or value.shape != self.output.shape:
+      raise ValueError("Unexpected Jetlink tensor")
+    np.copyto(self.output, value)
+    self._local = pending
+
+  def abort(self):
+    try:
+      if self._pending is not None:
+        self.wait()
+    finally:
+      self._local = None
+
+  def take_local_warp(self):
+    result, self._local = self._local, None
+    return result

@@ -371,8 +371,19 @@ def _prepare_small_reset(small):
   prepared = {}
   zeros_by_size = {}
   total = 0
-  for name in _SMALL_RESET_QUEUES:
-    tensor = small.input_queues.get(name)
+  if hasattr(small, "state_pairs"):
+    if not small.state_pairs:
+      raise RuntimeError("Missing resident recurrent state")
+    # The two allocations exchange roles after each local inference.
+    queues = {name: small.input_queues[name] for name in small.state_pairs}
+    for name, nxt in small.state_pairs.items():
+      other = small.outputs[nxt]
+      if nxt in queues or other.shape != queues[name].shape or other.dtype != queues[name].dtype:
+        raise RuntimeError(f"Incompatible recurrent state pair {name}, {nxt}")
+      queues[nxt] = other
+  else:
+    queues = {name: small.input_queues.get(name) for name in _SMALL_RESET_QUEUES}
+  for name, tensor in queues.items():
     if tensor is None:
       raise RuntimeError(f"Local 0.11.2 history queue missing: {name}")
     buf = tensor.uop.base.buffer
@@ -411,11 +422,12 @@ def _reset_small(small):
     started = time.perf_counter()
     for array in small.npy.values():
       array.fill(0)
-    for name in _SMALL_RESET_QUEUES:
-      try:
-        view, zeros = prepared[name]
-      except KeyError as exc:
-        raise RuntimeError(f"Fast 0.11.2 fallback reset missing queue: {name}") from exc
+    if hasattr(small, "state_pairs"):
+      if len(prepared) != 2 * len(small.state_pairs):
+        raise RuntimeError("Incomplete resident reset")
+    elif any(name not in prepared for name in _SMALL_RESET_QUEUES):
+      raise RuntimeError("Incomplete legacy reset")
+    for view, zeros in prepared.values():
       view[:] = zeros
 
     small.prev_desire.fill(0)

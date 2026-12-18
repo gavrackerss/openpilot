@@ -205,6 +205,17 @@ class ModelState:
       np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
 
+    return self._run_policy(inputs, after_enqueue, None)
+
+  def run_from_warped(self, warped, inputs, after_enqueue=None):
+    if self.chestnut or warped is None:
+      raise ValueError("Expected the resident model's camera warp")
+    shape, dtype = self.input_shapes['new_img']
+    if tuple(warped.shape) != tuple(shape) or warped.dtype != dtypes.uint8 or dtype != np.uint8 or warped.device != self.model_device:
+      raise ValueError("Resident warp layout or device mismatch")
+    return self._run_policy(inputs, after_enqueue, warped)
+
+  def _run_policy(self, inputs, after_enqueue, warped):
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
     self.npy['desire'][:] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
@@ -213,7 +224,7 @@ class ModelState:
     self.npy['action_t'][:] = inputs['action_t']
 
     self.copy_inputs()
-    self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+    self.input_queues['new_img'] = self.run_warp(**self.warp_inputs) if warped is None else warped
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
