@@ -32,7 +32,10 @@ jobs:
         run: |
           set -eu
           git -C opendbc_repo fetch --depth=1 https://github.com/gavrackerss/opendbc.git 34ddccfefd80ad57d635a98080d3e3652766a1b1
-          git -C opendbc_repo restore --source=FETCH_HEAD -- opendbc/car/tesla/legacy_modules opendbc/car/tesla/carcontroller_native_0112.py opendbc/car/tesla/carstate_native_0112.py
+          git -C opendbc_repo restore --source=FETCH_HEAD -- opendbc/car/tesla/legacy_modules
+          for f in carcontroller carstate; do
+            cp opendbc_repo/opendbc/car/tesla/$f.py opendbc_repo/opendbc/car/tesla/${f}_native_v10.py
+          done
           git apply --check integration/v1/tesla-host.patch
           git apply integration/v1/tesla-host.patch
           git -C opendbc_repo diff --exit-code -- opendbc/safety
@@ -47,7 +50,19 @@ jobs:
       - name: Build messaging and pandad
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
-          scons -j3 --minimal openpilot/selfdrive/pandad/pandad openpilot/common/params_pyx.so
+          scons -j3 --minimal openpilot/selfdrive/pandad/pandad openpilot/common openpilot/cereal
+      - name: Check offline warp and host imports
+        run: |
+          export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
+          .venv/bin/python tests/test_xnor_v10_warp.py
+          .venv/bin/python - <<'PY'
+          from openpilot.cereal import log, custom
+          from opendbc.car.tesla.interface import CarInterface
+          from opendbc.car.tesla.carstate import CarState
+          from opendbc.car.tesla.carcontroller import CarController
+          from openpilot.system.manager import process_config
+          print("Loaded Tesla classes and process configuration")
+          PY
       - name: Static checks on integrated files
         if: always()
         run: |

@@ -54,7 +54,7 @@ void PandaSafety::observePandaStates(bool is_onroad, bool engaged, const std::ve
       }
     }
 
-    heartbeat_lost |= panda_states[i].heartbeat_lost_pkt != 0U;
+    heartbeat_lost |= (panda_states[i].flags_pkt & HEALTH_FLAG_HEARTBEAT_LOST) != 0U;
     all_comms_healthy &= pandas_[i]->comms_healthy() && panda_states[i].faults_pkt == 0U;
   }
 

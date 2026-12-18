@@ -7,7 +7,7 @@ capture input is a recorded openpilot segment rather than synthetic images.
 The capture stage:
   * decodes paired fcamera/ecamera HEVC frames as NV12,
   * restores camerad's padded NV12 layout,
-  * uses the recorded calibration and the exact resident 0.11.2 ModelState warp,
+  * uses the recorded calibration and the exact resident 1.0 ModelState warp,
   * sends the resulting (2,6,128,256) tensors to the prepared Pixel LS2 engine,
   * saves the exact warped/packed inputs and Pixel outputs for 32+ frames.
 
@@ -128,7 +128,8 @@ def _tight_to_camerad_nv12(frame: np.ndarray, width: int, height: int) -> np.nda
   """Put ffmpeg's tight NV12 frame back into camerad's Venus padded layout."""
   from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
-  stride, y_height, uv_height, size = get_nv12_info(width, height)
+  stride, y_height, uv_height, _ = get_nv12_info(width, height)
+  size = stride * (y_height + uv_height)
   frame = np.asarray(frame, dtype=np.uint8).reshape(-1)
   tight = width * height * 3 // 2
   if frame.size != tight:
@@ -205,7 +206,7 @@ def capture(args) -> int:
     MODEL_NBYTES, MODEL_SHA, PORT, discover_phone, validate_spec,
   )
   from openpilot.jetlink_native_authority import (
-    JETLINK_FRAME_FAILURE_S, NativeModeldWarp, PIXEL_SERVER_TIMEOUT_S,
+    JETLINK_FRAME_FAILURE_S, PIXEL_SERVER_TIMEOUT_S,
     _model_spec_checks, _pixel_transport,
   )
   from openpilot.selfdrive.modeld.modeld import ModelState
@@ -231,11 +232,12 @@ def capture(args) -> int:
   out = Path(args.dir)
   out.mkdir(parents=True, exist_ok=True)
 
-  # Load the resident stock ModelState solely to reuse the exact 0.11.2
+  # Load the resident stock ModelState solely to reuse the exact 1.0
   # compiled QCOM warp. Authority markers are irrelevant to this process.
   model = ModelState(fcam.w, fcam.h, False)
   model.warmup()
-  warp = NativeModeldWarp(model)
+  from openpilot.jetlink_recorded_warp import RecordedWarp
+  warp = RecordedWarp(model)
   main_tfm, wide_tfm = _transforms(context)
 
   host = args.host or discover_phone()
