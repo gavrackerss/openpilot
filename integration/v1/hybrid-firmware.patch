@@ -28,17 +28,20 @@
        CANPacket_t to_send;
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
-@@ -332,6 +332,9 @@
+@@ -332,6 +332,12 @@
    bool tesla_stock_aeb;
    // Only rising edges while controls are not allowed are considered for these systems:
    // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
++  uint32_t hybrid_steer_us;
++  bool hybrid_observed;
++  bool hybrid_steer_sample;
 +  uint32_t hybrid_seen_us;
 +  bool hybrid_v221_requested;
 +  bool hybrid_v229_requested;
    bool tesla_stock_lkas;
    bool tesla_stock_lkas_prev;
    // Only Summon is currently supported due to Autopark not setting Autopark state properly
-@@ -419,6 +422,8 @@
+@@ -419,6 +425,8 @@
    const safety_hooks *hooks;
  } safety_hook_config;
  
@@ -49,7 +52,7 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,32 @@
+@@ -187,7 +187,40 @@
    return valid;
  }
  
@@ -62,6 +65,10 @@
 +  bool hybrid = valid && ((packet->data[5] & 0xC1U) == 0x40U);
 +  safety.hybrid_v221_requested = hybrid && ((packet->data[4] & 0x40U) != 0U);
 +  safety.hybrid_v229_requested = hybrid && ((packet->data[5] & 0x08U) != 0U);
++  safety.hybrid_observed = hybrid;
++  if (!hybrid) {
++    safety.hybrid_steer_sample = false;
++  }
 +  safety.hybrid_seen_us = now;
 +}
 +
@@ -69,6 +76,10 @@
 +  uint32_t age = now - safety.hybrid_seen_us;
 +  if (age > 150000U) {
 +    safety.hybrid_v221_requested = false;
++    safety.hybrid_observed = false;
++  }
++  if (!safety.hybrid_observed || ((now - safety.hybrid_steer_us) > 20000U)) {
++    safety.hybrid_steer_sample = false;
 +  }
 +  if (age > 250000U) {
 +    safety.hybrid_v229_requested = false;
@@ -82,7 +93,7 @@
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -223,6 +248,10 @@
+@@ -223,6 +256,10 @@
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
@@ -93,7 +104,32 @@
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -272,6 +301,9 @@
+@@ -233,6 +270,24 @@
+     safety_allowed = safety_setup.current_hooks->tx(msg);
+   }
+ 
++  // OP_STALK_ENABLE identifies the fork extension. No direct commands in
++  // this replay build. Native safety still evaluates whitelisted requests.
++  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++      ((safety_setup.current_safety_param & 0x40U) != 0U)) {
++    hybrid_expire(safety_ts);
++    if (msg->addr == 0x488U) {
++      uint32_t sum = 0x88U + 0x04U + msg->data[0] + msg->data[1] + msg->data[2];
++      safety.hybrid_steer_sample = whitelisted && safety_allowed && !safety.relay_malfunction &&
++                                   safety.hybrid_observed && safety.controls_allowed &&
++                                   !safety_setup.tesla_legacy_external_panda &&
++                                   (msg->bus == 0U) && (msg->data_len_code == 4U) &&
++                                   (msg->extended == 0U) && (msg->fd == 0U) &&
++                                   (msg->returned == 0U) && (msg->rejected == 0U) &&
++                                   ((msg->data[2] >> 6) == 1U) && ((sum & 0xFFU) == msg->data[3]);
++      safety.hybrid_steer_us = safety_ts;
++    }
++    return false;
++  }
+   return !safety.relay_malfunction && whitelisted && safety_allowed;
+ }
+ 
+@@ -272,6 +327,9 @@
  }
  
  static void tick_copy(void) {
@@ -103,7 +139,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -429,6 +461,47 @@
+@@ -429,6 +487,47 @@
    return destination_bus;
  }
  

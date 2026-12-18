@@ -73,6 +73,8 @@ Run `python3 integration/v1/check_register.py` to verify coverage. Run the same 
 
 The isolated firmware patch consumes private carriers, tracks 150 ms and 250 ms request expiry in both copies, and classifies stock legacy DAS braking frames before forwarding. No ownership transfer or template substitution is enabled. The C replay exercises synthetic frames, including first AEB, release, malformed length, relay failure and disagreement. Recorded dual-Panda handover remains outstanding.
 
+In this isolated build the OP_STALK_ENABLE extension suppresses direct host TX, including Unity, while ownership is unqualified. The shadow steering sample expires after one 50 Hz period (20 ms). This is a diagnostic freshness check only. No template is applied to a vehicle frame. On three private historical logs using simulated HW2 main and external modes, the patched hooks accepted zero direct sends from 3,808 active steering requests and 15,416 DAS control requests. Of those steering requests 3,795 passed the observer. Historical data does not establish 1.0 vehicle readiness. No route data is committed.
+
 The session selector verifies hashes and restricts downloaded execution to a build-specific allowlist, currently empty. The native 1.0 model remains the only enabled onroad runner. Jetlink adapters now use packed warp inputs, one-shot local reuse, and both sides of each rotating state pair. The packed path leaves early camera submission disabled pending timing data. CPU allocations test mapping and reset only. They provide no Pixel or QCOM parity evidence.
 
 ## Remaining integration boundaries

@@ -67,7 +67,30 @@ static void test_aeb(uint16_t mode, unsigned address) {
   printf("Stock AEB 0x%x mode %u first frame, release, malformed and relay checks passed\n", address, mode);
 }
 
+static void test_extension_isolation(void) {
+  reset_mode(16 | 64 | 1);
+  SAFETY_SET(controls_allowed, true);
+  CANPacket_t carrier = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
+  CANPacket_t steer = {.addr=0x488, .data_len_code=4, .data={0x40,0,0x41,0x0d}};
+  assert(!safety_tx_hook(&steer) && !safety.hybrid_steer_sample);
+  assert(!safety_tx_hook(&carrier));
+  assert(!safety_tx_hook(&steer) && safety.hybrid_steer_sample);
+  timer_cnt += 20001U;
+  CANPacket_t unrelated = {.addr=0x123, .data_len_code=8};
+  (void)safety_rx_hook(&unrelated);
+  assert(!safety.hybrid_steer_sample);
+  steer.data[3] ^= 1U;
+  assert(!safety_tx_hook(&steer) && !safety.hybrid_steer_sample);
+  steer.data[3] ^= 1U;
+  assert(!safety_tx_hook(&steer) && safety.hybrid_steer_sample);
+  carrier.data[5] |= 1U;
+  assert(!safety_tx_hook(&carrier) && !safety.hybrid_steer_sample);
+  assert(safety_states_equal());
+  puts("Hybrid template isolation, checksum, expiry and cancellation passed");
+}
+
 int main(void) {
+  test_extension_isolation();
   test_carrier();
   for (int i=0; i<=200; ++i) {
     double v = fmax(1., i/4.);
