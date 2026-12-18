@@ -8,7 +8,8 @@ def test_xnor_start_stop_mute_only():
   assert apply_xnor_sound_preferences(AudibleAlert.engage, True, False) == AudibleAlert.none
   assert apply_xnor_sound_preferences(AudibleAlert.disengage, True, False) == AudibleAlert.none
   assert apply_xnor_sound_preferences(AudibleAlert.prompt, True, False) == AudibleAlert.prompt
-  assert apply_xnor_sound_preferences(AudibleAlert.warningImmediate, True, True) == AudibleAlert.warningImmediate
+  for alert in (AudibleAlert.warningImmediateSystem, AudibleAlert.warningImmediateUser, AudibleAlert.preAlert):
+    assert apply_xnor_sound_preferences(alert, True, True) == alert
   assert apply_xnor_sound_preferences(AudibleAlert.refuse, True, True) == AudibleAlert.refuse
 
 

@@ -18,15 +18,10 @@ jobs:
           grep -F 'AGNOS_VERSION="20.8"' launch_env.sh
           test "$(git rev-parse HEAD:panda)" = a797998a582bf61aecfd551851039944c87f0973
           test "$(git rev-parse HEAD:opendbc_repo)" = 6f035f1c761ce31e6c2730835de4e755d8e6527f
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-          rows=re.findall(r'^\| (\d+) \|',Path('integration/v1/README.md').read_text(),re.M)
-          assert list(map(int, rows))==list(range(1,51))
-          PY
+          python3 integration/v1/check_register.py
+          python3 integration/v1/panda_recovery_test.py
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
-          python3 integration/v1/panda_recovery_test.py
       - name: Get pinned dependencies
         run: git submodule update --init --depth 1
       - name: Assemble Tesla host code in disposable checkout only
@@ -57,6 +52,7 @@ jobs:
         run: |
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
           .venv/bin/python tests/test_xnor_v10_warp.py
+          .venv/bin/python tests/test_xnor_v10_frame_audit.py
           .venv/bin/python - <<'PY'
           from openpilot.cereal import log, custom
           from opendbc.car.tesla.interface import CarInterface
@@ -84,13 +80,15 @@ jobs:
           from openpilot.selfdrive.ui.tests.test_xnor_sound_preferences import test_xnor_start_stop_mute_only, test_xnor_prompt_mute_only
           test_xnor_start_stop_mute_only()
           test_xnor_prompt_mute_only()
+          PY
+          .venv/bin/python tests/test_xnor_jetlink_selection.py
+          .venv/bin/python integration/v1/preference_checks.py
+          .venv/bin/python - <<'PY'
           from openpilot.selfdrive.ui.layouts.settings import models, tesla, osm
           from openpilot.selfdrive.ui.onroad import hud_renderer
           from openpilot.selfdrive.ui.mici.onroad import hud_renderer as mici_hud
           print("Imported XNOR panels and both HUDs")
           PY
-          .venv/bin/python tests/test_xnor_jetlink_selection.py
-          .venv/bin/python integration/v1/preference_checks.py
       - name: Static checks on integrated files
         if: always()
         run: |

@@ -56,3 +56,21 @@ Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and
 | 48 | Panda recovery | PORTED / VERIFY | Unexpected SILENT/NO_OUTPUT after prior configuration, disengagement, valid heartbeat and five healthy samples before reconfiguration. Preserve fail-safe and genuine faults. Verify USB and SPI builds. | [#39](https://github.com/gavrackerss/openpilot/pull/39) |
 | 49 | Dependencies and schema | OPEN | Pin exact Panda, opendbc, Tinygrad and messaging versions. Compile custom CarState and services, test packet ABI and both MCU targets, check hardware, executable modes and release packaging. | [#6](https://github.com/gavrackerss/openpilot/pull/6) [#7](https://github.com/gavrackerss/openpilot/pull/7) [#10](https://github.com/gavrackerss/openpilot/pull/10) |
 | 50 | CI and rollback | OPEN | Rebase fork tests on v1.0, retain desktop and hardware-specific checks, compare fork and stock replays separately, archive precise results and rollback refs. Informational comparison alone cannot approve parity. | [#12](https://github.com/gavrackerss/openpilot/pull/12) |
+
+## Verification
+
+Run `python3 integration/v1/check_register.py` to verify coverage. Run the same command with `--release` before promotion. A release row needs a status of `PASS [evidence](https://...)` linking the reviewed result for this candidate. A host build or an import test only provides partial evidence. The script checks the recorded link format. Reviewers still need to verify its contents. The script does not configure branch protection.
+
+- [Source inventory](https://github.com/gavrackerss/openpilot/actions/runs/50336309078) confirmed the prior Panda d2900687ae9d and opendbc 34ddccfefd80 pins.
+- [Compiled host smoke](https://github.com/gavrackerss/openpilot/actions/runs/50337870709) compiled pandad with the 1.0 heartbeat flag and loaded the patched host classes. The synthetic warp tests check packing and error handling. No device output was captured.
+- [Extended check](https://github.com/gavrackerss/openpilot/actions/runs/50338278617) compiled the unmodified XNOR F4 and H7 firmware. It also exposed a missing msgq extension in the host test build. Do not treat this run as a successful end-to-end test.
+
+## Remaining integration boundaries
+
+1. The old packet-aware forwarding path cannot be transplanted over the 1.0 dual-copy state. Both safety copies must agree on forwarding, contents, state transitions and fault handling. Keep real AEB priority, invalid-template rejection, expiry, reset and independent hardware review in scope. No custom firmware is included in this candidate.
+2. Native 1.0 Autospeed owns planning. The host patch includes the Tesla stalk mapping and V231 cruise bridge. The old DEC, V232 release and low-speed turn guard still require a recorded comparison against AccelBoost and CurveSpeed. Do not enable them as a second planner.
+3. The 1.0 capture path packs road and wide NV12 frames into the resident model's buffers. The legacy live adapters have no modeld attachment. CTM V2 and LS2 require separate 64-frame tests, exact engine checks, NPU telemetry, lag, dropout and reset evidence. No offline setting enables vehicle operation.
+4. Manual sign controls and stored settings cannot establish Tesla behaviour until the controller and safety paths are integrated. UK camera speed recognition and the legacy cold-start overrides remain unavailable. The native four-line renderers do not establish a separate extra-lines toggle.
+5. The old fork and 1.0 have divergent histories. Compare the final intended tree with xnor-dev before merging. Preserve any intervening work and review every file removal. Do not force-push the production branch.
+
+[Desktop verification](https://github.com/gavrackerss/openpilot/actions/runs/50338652308) constructed the Model S HW2 and Model Y interfaces with six and two CAN parsers respectively. It passed the dual-Panda simulated observer, isolated host logic, native XNOR F4/H7 and messaging builds. Its sound test still used the older warningImmediate name. The replacement checks both system and user warnings and preAlert.

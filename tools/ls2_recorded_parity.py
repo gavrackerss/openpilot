@@ -24,7 +24,7 @@ Examples:
     --fcamera /data/drive--0--fcamera.hevc \
     --ecamera /data/drive--0--ecamera.hevc \
     --rlog /data/drive--0--rlog.zst \
-    --dir /data/ls2-road-parity --n 32
+    --dir /data/ls2-road-parity --n 64
 
   python3 tools/ls2_recorded_parity.py reference \
     --onnx /path/to/big_driving_supercombo.onnx \
@@ -507,8 +507,6 @@ def reference(args) -> int:
 
 
 def _corr(a: np.ndarray, b: np.ndarray) -> float:
-  if a.std() == 0 and b.std() == 0:
-    return 1.0
   if a.std() == 0 or b.std() == 0:
     return 1.0 if np.allclose(a, b) else 0.0
   return float(np.corrcoef(a, b)[0, 1])
@@ -563,6 +561,8 @@ def compare(args) -> int:
   links = [np.load(d / f"out_link_{i:03d}.npy").reshape(-1) for i in range(n)]
   refs = [np.load(d / f"out_ref_{i:03d}.npy").reshape(-1) for i in range(n)]
 
+  from openpilot.jetlink_frame_audit import inspect_frames
+  frame_audit = {}
   failed = []
   print(f"pooled over {n} real-road frames:")
   for name in REQUIRED_HEADS:
@@ -571,6 +571,11 @@ def compare(args) -> int:
       print(f"  {name:16} MISSING")
       continue
     sl = spec.output_slices[name]
+    frame_audit[name] = inspect_frames(links, refs, sl)
+    first = frame_audit[name]["first_below_099"]
+    if first is not None:
+      print(f"  {name}: first frame below 0.99 at index {first}")
+      failed.append(f"{name}: frame {first}")
     a = np.concatenate([x[sl] for x in links])
     b = np.concatenate([x[sl] for x in refs])
     per_frame = links[0][sl].size
@@ -603,6 +608,8 @@ def compare(args) -> int:
     "frames": n,
     "required_heads": list(REQUIRED_HEADS),
     "min_corr": MIN_CORR,
+    "per_head": frame_audit,
+    "has_64_frames": n >= 64,
     "passed": not failed,
     "failed": failed,
   }
@@ -624,7 +631,7 @@ def main() -> int:
   p.add_argument("--ecamera", required=True)
   p.add_argument("--rlog", required=True)
   p.add_argument("--dir", required=True)
-  p.add_argument("--n", type=int, default=32)
+  p.add_argument("--n", type=int, default=64)
   p.add_argument("--start-frame", type=int)
   p.add_argument("--host")
   p.add_argument("--port", type=int, default=5599)
