@@ -42,7 +42,7 @@ jobs:
       - name: Install desktop dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libusb-1.0-0-dev libcapnp-dev capnproto libgl1 libegl1 libgles2 libxkbcommon0
+          sudo apt-get install -y libusb-1.0-0-dev libcapnp-dev capnproto libgl1 libegl1 libgles2 libxkbcommon0 xvfb xauth
           uv sync --frozen --all-extras
       - name: Build messaging and pandad
         run: |
@@ -83,7 +83,8 @@ jobs:
           PY
           .venv/bin/python tests/test_xnor_jetlink_selection.py
           .venv/bin/python integration/v1/preference_checks.py
-          .venv/bin/python - <<'PY'
+          export SCALE=1.0 LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a .venv/bin/python -X faulthandler -u - <<'PY'
           from openpilot.selfdrive.ui.layouts.settings import models, tesla, osm
           from openpilot.selfdrive.ui.onroad import hud_renderer
           from openpilot.selfdrive.ui.mici.onroad import hud_renderer as mici_hud
