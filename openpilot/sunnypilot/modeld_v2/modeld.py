@@ -52,9 +52,6 @@ def _pkl_exists(path: str) -> bool:
 
 
 def _find_driving_pkl(bundle) -> str | None:
-  override = os.environ.get("COMBINED_MODEL_PKL")
-  if override and _pkl_exists(override):
-    return override
   if bundle is None:
     return None
   for model in bundle.models:
@@ -103,7 +100,12 @@ class FrameMeta:
 
 class SunnyPilotModelState:
   def __init__(self, cam_w: int, cam_h: int):
-    self.bundle = get_active_bundle()
+    from openpilot.system.manager.process_config import verified_sunny_bundle
+    params = Params()
+    raw = params.get("ModelManager_ActiveBundle")
+    if not verified_sunny_bundle(params) or raw != params.get("ModelManager_ActiveBundle"):
+      raise RuntimeError("Unqualified or changed SunnyPilot bundle")
+    self.bundle = get_active_bundle(params, raw_bundle_dict=raw)
     if self.bundle is None:
       raise RuntimeError("No active SunnyPilot model bundle")
     self.generation = int(self.bundle.generation)

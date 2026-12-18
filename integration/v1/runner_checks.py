@@ -4,7 +4,7 @@ import numpy as np
 
 from openpilot.sunnypilot.modeld_v2 import modeld as sunny
 from openpilot.selfdrive.modeld.modeld import ModelState, dtypes
-from openpilot.jetlink_authority import _prepare_small_reset, _reset_small
+from openpilot.jetlink_authority import _Small, _prepare_small_reset, _reset_small
 from jetlink.openpilot.model_state import JetlinkModelState
 
 assert callable(sunny.main)
@@ -43,9 +43,33 @@ model.copy_outputs = lambda: NS(numpy=lambda: np.ones((1, 2)))
 model.output_slices = {}
 model.parser = NS(parse_outputs=lambda x: x)
 inputs = {'desire_pulse': np.ones(2), 'action_t': np.ones(2), 'traffic_convention': np.zeros(2)}
-model.run_from_warped(warp, inputs, lambda: events.append('enqueue'))
+model.packed_input = True
+_Small(model).run_from_warped(warp, inputs, lambda: events.append('enqueue'))
 assert events == ['copy', warp, 'enqueue']
 remote = NS(warp=NS(start_buffers=lambda b, t: events.append((b, t))))
 JetlinkModelState._start_warp(remote, 1, 2)
 assert events[-1] == (1, 2)
 print('SunnyPilot import, packed Jetlink dispatch, warp reuse and rotating state reset passed')
+
+from pathlib import Path
+import tempfile
+import hashlib
+from openpilot.common.file_chunker import get_chunk_name, get_manifest_path, open_file_chunked
+from openpilot.sunnypilot.models.helpers import _compute_hash
+from openpilot.jetlink_v2_native_authority import _clarity_v2_model_face
+from jetlink.openpilot.stock import Stock
+
+for face in (Stock().model_face(), _clarity_v2_model_face()):
+  assert face.desire_len == 8
+
+with tempfile.TemporaryDirectory() as tmp:
+  path = str(Path(tmp) / "model.pkl")
+  Path(get_manifest_path(path)).write_text("2")
+  for i, block in enumerate((b"first", b"second")):
+    Path(get_chunk_name(path, i, 2)).write_bytes(block)
+  with open_file_chunked(path) as f:
+    assert f.read() == b"firstsecond"
+  assert _compute_hash(path) == hashlib.sha256(b"firstsecond").hexdigest()
+  Path(get_chunk_name(path, 1, 2)).unlink()
+  assert _compute_hash(path) is None
+print("LS2 and CTM model interfaces and chunked model integrity passed")

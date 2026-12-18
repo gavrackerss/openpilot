@@ -37,3 +37,47 @@ with tempfile.TemporaryDirectory() as tmp:
   subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", exe], input=test, text=True, check=True)
   subprocess.run([exe], check=True)
 print("Carrier isolation and simulated routing disagreement passed")
+
+# Execute the actual host encoder without importing opendbc's device stack.
+import ast
+import itertools
+tree = ast.parse(Path("opendbc_repo/opendbc/car/tesla/teslacan.py").read_text())
+encoder = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "create_fake_das_msg")
+namespace = {}
+exec(compile(ast.Module(body=[encoder], type_ignores=[]), "teslacan.py", "exec"), namespace)
+observer = source[source.index("static void hybrid_observe"):source.index("static bool rx_hook_copy")]
+assert "hybrid_observe(msg, safety_ts);\n    return false;" in source
+replay = """
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+typedef struct { unsigned bus, data_len_code, extended, fd, returned, rejected; uint8_t data[8]; } CANPacket_t;
+struct { uint32_t hybrid_seen_us; bool hybrid_v221_requested, hybrid_v229_requested; } safety;
+""" + observer + """
+int main(void) {
+  CANPacket_t p = {.data_len_code=8};
+  uint32_t t = UINT32_MAX - 90000U;
+"""
+for hybrid, disabled, cancel, owner, stopgo in itertools.product((False, True), repeat=5):
+  addr, data, bus = namespace['create_fake_das_msg'](False, disabled, 0, hybrid_native_ap=hybrid, stalk_cancel=cancel,
+                                                     v221_hil_owner_request=owner, v229_stopgo_owner=stopgo)
+  assert (addr, len(data), bus) == (0x659, 8, 0)
+  active = hybrid and not disabled and not cancel
+  replay += f"p.data[4]={data[4]}; p.data[5]={data[5]}; hybrid_observe(&p,t);\n"
+  for elapsed in (0, 150000, 150001, 250000, 250001):
+    replay += f"hybrid_expire(t+{elapsed}U);\n"
+    replay += f"assert(safety.hybrid_v221_requested == {int(active and owner and elapsed <= 150000)});\n"
+    replay += f"assert(safety.hybrid_v229_requested == {int(active and stopgo and elapsed <= 250000)});\n"
+for field in ('bus', 'extended', 'fd', 'returned', 'rejected', 'data_len_code'):
+  replay += f"""
+  p.data[4]=64; p.data[5]=72; hybrid_observe(&p,t);
+  assert(safety.hybrid_v221_requested && safety.hybrid_v229_requested);
+  p.{field}=1; hybrid_observe(&p,t);
+  assert(!safety.hybrid_v221_requested && !safety.hybrid_v229_requested);
+  p.{field}={8 if field == 'data_len_code' else 0};
+"""
+with tempfile.TemporaryDirectory() as tmp:
+  exe = Path(tmp) / "observer"
+  subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", exe], input=replay + "}\n", text=True, check=True)
+  subprocess.run([exe], check=True)
+print("32 host carrier combinations, expiry across timer wrap and six malformed headers passed")

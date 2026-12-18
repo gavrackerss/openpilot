@@ -187,6 +187,8 @@ class _Small:
     setattr(self._model, name, value)
 
   def run(self, bufs, transforms, inputs, after_enqueue=None):
+    if hasattr(self._model, "packed_input"):
+      return self._model.run(bufs, transforms, inputs, after_enqueue)
     if self._v0112:
       value = self._model.run(bufs, transforms, inputs)
     else:
@@ -200,6 +202,8 @@ class _Small:
     """Run 0.11.2 resident policy from a native warp already computed by Jetlink."""
     if not self._v0112 or not hasattr(self._model, "run_from_warped"):
       raise RuntimeError("Resident model cannot reuse a Jetlink native warp")
+    if hasattr(self._model, "packed_input"):
+      return self._model.run_from_warped(warped, inputs, after_enqueue)
     value = self._model.run_from_warped(warped, inputs)
     if after_enqueue is not None:
       after_enqueue()
