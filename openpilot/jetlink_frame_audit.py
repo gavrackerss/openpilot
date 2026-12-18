@@ -20,3 +20,28 @@ def inspect_frames(outputs, references, head):
       flagged.append(i)
     rows.append({"index": i, "correlation": corr, "max_abs": error})
   return {"first_below_099": flagged[0] if flagged else None, "below_099": flagged, "frames": rows}
+
+
+def recorded_transport(client):
+  """Complete frames only. The caller already established the USB connection."""
+  client.frame_parts = False
+  if client.t.datagrams:
+    return "udp"
+  client.deadline = max(.75, client.deadline)
+  return "tcp"
+
+
+def validate_capture(directory, model_sha, spec_sha, count):
+  """Prevent partial replay, cross-model and mixed-length parity results."""
+  import json
+  meta = json.loads((directory / "capture.json").read_text())
+  if count < 64 or meta["source"]["frames"] != count:
+    raise ValueError("Need at least 64 frames matching the capture metadata")
+  if spec_sha != model_sha or meta["model_sha256"] != model_sha:
+    raise ValueError("Unexpected engine for recorded comparison")
+  if any((directory / marker).exists() for marker in (".incomplete", ".reference_incomplete", ".replay_incomplete")):
+    raise ValueError("Capture or replay was interrupted")
+  for stem in ("in_warped", "in_packed", "out_link", "out_ref"):
+    expected = {f"{stem}_{i:03d}.npy" for i in range(count)}
+    if {p.name for p in directory.glob(f"{stem}_*.npy")} != expected:
+      raise ValueError(f"Non-contiguous or stale {stem} files")

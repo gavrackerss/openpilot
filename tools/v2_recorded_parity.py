@@ -9,7 +9,7 @@ The capture stage:
   * restores camerad's padded NV12 layout,
   * uses the recorded calibration and the exact resident 1.0 ModelState warp,
   * sends the resulting (2,6,128,256) tensors to the prepared Pixel V2 engine,
-  * saves the exact warped/packed inputs and Pixel outputs for 32+ frames.
+  * saves the exact warped/packed inputs and Pixel outputs for 64+ frames.
 
 The reference stage runs those exact inputs through the unmodified V2 ONNX
 with ONNX Runtime. The compare stage gates the heads involved in the reported
@@ -230,8 +230,8 @@ def capture(args) -> int:
   from openpilot.selfdrive.modeld.modeld import ModelState
   from openpilot.tools.lib.framereader import FrameReader
 
-  if args.n < 32:
-    raise SystemExit("real-road parity requires at least 32 frames")
+  if args.n < 64:
+    raise SystemExit("real-road parity requires at least 64 frames")
 
   context = _record_context(args.rlog)
   fcam = FrameReader(args.fcamera, pix_fmt="nv12", hwaccel="auto")
@@ -249,6 +249,9 @@ def capture(args) -> int:
 
   out = Path(args.dir)
   out.mkdir(parents=True, exist_ok=True)
+  if any(out.glob("*.npy")) or (out / "capture.json").exists():
+    raise SystemExit("Use a fresh capture directory to avoid mixing runs")
+  (out / ".incomplete").touch(exist_ok=False)
 
   # Load the resident stock ModelState solely to reuse the exact 1.0
   # compiled QCOM warp. Authority markers are irrelevant to this process.
@@ -267,8 +270,8 @@ def capture(args) -> int:
   )
   try:
     hello = client.hello(timeout=3.0)
-    if not client.t.datagrams:
-      raise RuntimeError("Pixel did not negotiate USB datagram frame upload")
+    from openpilot.jetlink_frame_audit import recorded_transport
+    transport = recorded_transport(client)
     spec = client.ensure_engine(
       V2_SHA256, V2_NBYTES, frame_skip=4,
       build_timeout=PIXEL_SERVER_TIMEOUT_S,
@@ -281,6 +284,7 @@ def capture(args) -> int:
       "model_sha256": V2_SHA256,
       "model_nbytes": V2_NBYTES,
       "server": {
+        "transport": transport,
         "backend": hello.get("backend"),
         "runtime_version": hello.get("runtime_version", hello.get("trt_version")),
         "device": hello.get("device"),
@@ -323,6 +327,7 @@ def capture(args) -> int:
   finally:
     client.close()
 
+  (out / ".incomplete").unlink()
   print(f"captured {args.n} real-road V2 frames to {out}")
   return 0
 
@@ -364,6 +369,8 @@ def reference(args) -> int:
   from jetlink.spec import ModelSpec, DRIVING_OUTPUT, spec_from_onnx
 
   d = Path(args.dir)
+  if (d / ".incomplete").exists():
+    raise SystemExit("Original capture did not finish")
   link_spec = ModelSpec.load(d / "spec.json")
   onnx = Path(args.onnx)
   digest = _sha256(onnx)
@@ -381,8 +388,8 @@ def reference(args) -> int:
     raise SystemExit(f"V2 ONNX model geometry {spec.model_hw} != Pixel {link_spec.model_hw}")
 
   n = _captured_count(d, "in_warped")
-  if n < 32:
-    raise SystemExit(f"need >=32 captured frames, found {n}")
+  if n < 64:
+    raise SystemExit(f"need >=64 captured frames, found {n}")
 
   if args.ort_mode == "default":
     print("creating DEFAULT ONNX Runtime CPU session (normal graph optimisations/arena)...", flush=True)
@@ -406,6 +413,7 @@ def reference(args) -> int:
   dtypes = _ort_feed_dtypes(sess)
   shapes = {i.name: tuple(i.shape) for i in sess.get_inputs()}
 
+  (d / ".reference_incomplete").touch()
   if spec.stateful:
     names = [o.name for o in sess.get_outputs()]
     state = {name: np.zeros(shapes[name], dtypes[name]) for name in spec.state_pairs}
@@ -447,6 +455,7 @@ def reference(args) -> int:
       queues.after_run({DRIVING_OUTPUT: pred})
       print(f"reference frame {i:03d}: {pred.size} values")
 
+  (d / ".reference_incomplete").unlink()
   return 0
 
 
@@ -497,11 +506,13 @@ def compare(args) -> int:
   d = Path(args.dir)
   spec = ModelSpec.load(d / "spec.json")
   n = _captured_count(d, "out_link")
-  if n < 32:
-    raise SystemExit(f"need >=32 Pixel outputs, found {n}")
+  if n < 64:
+    raise SystemExit(f"need >=64 Pixel outputs, found {n}")
   if _captured_count(d, "out_ref") != n:
     raise SystemExit("reference outputs missing/incomplete; run reference mode first")
 
+  from openpilot.jetlink_frame_audit import validate_capture
+  validate_capture(d, V2_SHA256, spec.sha256, n)
   links = [np.load(d / f"out_link_{i:03d}.npy").reshape(-1) for i in range(n)]
   refs = [np.load(d / f"out_ref_{i:03d}.npy").reshape(-1) for i in range(n)]
 
@@ -583,8 +594,8 @@ def main() -> int:
   p = sub.add_parser("reference")
   p.add_argument("--onnx", required=True)
   p.add_argument("--dir", required=True)
-  p.add_argument("--ort-mode", choices=("lowmem", "default"), default="lowmem",
-                 help="reference session: lowmem fits comma RAM; default reproduces normal ORT execution")
+  p.add_argument("--ort-mode", choices=("lowmem", "default"), default="default",
+                 help="Use normal ORT allocation on the offline reference host. Low-memory mode is opt-in.")
 
   p = sub.add_parser("compare")
   p.add_argument("--dir", required=True)

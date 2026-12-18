@@ -53,6 +53,8 @@ jobs:
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
           .venv/bin/python tests/test_xnor_v10_warp.py
           .venv/bin/python tests/test_xnor_v10_frame_audit.py
+          .venv/bin/python tools/ls2_recorded_parity.py compare --help
+          .venv/bin/python tools/v2_recorded_parity.py compare --help
           .venv/bin/python - <<'PY'
           from openpilot.cereal import log, custom
           from opendbc.car.tesla.interface import CarInterface

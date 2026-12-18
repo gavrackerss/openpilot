@@ -75,3 +75,30 @@ with tempfile.TemporaryDirectory() as tmp:
   Path(get_chunk_name(path, 1, 2)).unlink()
   assert _compute_hash(path) is None
 print("LS2 and CTM model interfaces and chunked model integrity passed")
+
+# Exercise real queue allocation and action extraction without a downloaded PKL.
+from openpilot.sunnypilot.modeld_v2.runtime_helpers import make_split_input_queues, make_supercombo_input_queues
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld.constants import ModelConstants
+
+vision = {"img": (1, 12, 8, 16), "big_img": (1, 12, 8, 16)}
+policy = {"features_buffer": (1, 25, 16), "desire": (1, 25, 8), "traffic_convention": (1, 2)}
+for queues, arrays in (make_split_input_queues(vision, policy, 4, "CPU"),
+                       make_supercombo_input_queues(vision | policy, 4, "CPU")):
+  assert queues["img_q"].shape == queues["big_img_q"].shape == (5, 6, 8, 16)
+  assert queues["feat_q"].shape == (97, 1, 16) and queues["desire_q"].shape == (100, 1, 8)
+  arrays["desire"][1] = 1
+  assert queues["desire"].numpy()[1] == 1
+
+state = sunny.SunnyPilotModelState.__new__(sunny.SunnyPilotModelState)
+state.constants = ModelConstants
+state.generation, state.mlsim, state.min_lat_speed = 12, True, .3
+state.long_smooth, state.lat_smooth = 0., 0.
+prev = log.ModelDataV2.Action(desiredCurvature=.015)
+plan = np.zeros((1, 33, 15), dtype=np.float32)
+stopped = state.action({"plan": plan}, prev, .2, .2, 0.)
+assert stopped.shouldStop and abs(stopped.desiredCurvature - .015) < 1e-6
+plan[:, :, 3] = 15
+moving = state.action({"plan": plan}, prev, .2, .2, 15.)
+assert not moving.shouldStop and abs(moving.desiredCurvature) < 1e-6 and abs(moving.desiredAcceleration) < 1e-6
+print("SunnyPilot split and combined queues, stationary and moving actions passed")
