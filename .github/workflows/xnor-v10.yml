@@ -39,6 +39,7 @@ jobs:
           git -C panda diff --exit-code
           python3 -m compileall -q opendbc_repo/opendbc/car/tesla openpilot/selfdrive/controls openpilot/selfdrive/car
           python3 integration/v1/host_checks.py
+          python3 integration/v1/brake_checks.py
       - uses: astral-sh/setup-uv@v6
       - name: Install desktop dependencies
         run: |
@@ -104,6 +105,8 @@ jobs:
           from openpilot.selfdrive.ui.onroad import hud_renderer
           from openpilot.selfdrive.ui.mici.onroad import hud_renderer as mici_hud
           print("Imported XNOR panels and both HUDs")
+          import runpy
+          runpy.run_path("integration/v1/ui_behaviour.py")
           PY
       - name: Validate pinned SunnyPilot catalogues and process fallback
         run: |

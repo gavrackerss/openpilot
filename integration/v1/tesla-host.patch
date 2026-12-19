@@ -1229,7 +1229,7 @@
 +        self._v279_manual_cruise_sync(CC, CS, can_sends, manual_target_mph)
 +      setsync_btn = None
 +      setsync_reason = 'manual_ui' if manual_active else 'inactive'
-+      if (not manual_active) and bool(self._v229_owner_now) and bool(getattr(CC, 'enabled', False)) and not brake and not regen:
++      if (not manual_active) and bool(self._v229_owner_now) and policy_enabled and bool(getattr(CC, 'enabled', False)) and not getattr(cs_out, 'gasPressed', False) and not getattr(cs_out, 'accFaulted', False):
 +        now_ms = int(self._now_ms())
 +        target_ms = getattr(self._long_module, 'v231_setsync_target_ms', None)
 +        target_time_ms = int(getattr(self._long_module, 'v231_setsync_mono_ms', 0) or 0)
@@ -1246,7 +1246,7 @@
 +        pulse_free = int(self._stw_release_frame) < 0 and hold_turn not in (1, 2)
 +        if target_fresh and state_ok and pulse_free and human_quiet and cooldown_ok and cruise_buttons == BTN_IDLE:
 +          target_ms = float(target_ms)
-+          if math.isfinite(target_ms) and target_ms > 0.1:
++          if math.isfinite(target_ms) and target_ms > 0.1 and math.isfinite(current_set_ms) and current_set_ms > 0.1:
 +            ms_to_u = CV.MS_TO_MPH if speed_units == 'MPH' else CV.MS_TO_KPH
 +            target_u = max(0.0, target_ms * ms_to_u)
 +            current_u = max(0.0, current_set_ms * ms_to_u)
@@ -4923,7 +4923,7 @@
 +    overriding_events = [e for e in self.sm['onroadEvents'] if e.overrideLongitudinal]
 +    CC.longActive = (CC.enabled and self.CP.openpilotLongitudinalControl
 +                     and not overriding_events
-+                     and not CS.brakePressed and not CS.regenBraking
++                     and not (tesla_op_long_brake_latch and (CS.brakePressed or CS.regenBraking))
 +                     and not self._xnor_tesla_brake_long_cancelled)
 +    # Sample unmodified planning and all independent gating conditions even
 +    # when LoC is reset; V218's LONG cached planner fields were misleading then.

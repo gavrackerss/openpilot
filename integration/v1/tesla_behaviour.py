@@ -103,3 +103,27 @@ for started, tesla, live, marker in product([False, True], repeat=4):
     assert tesla_v275_shadow(started, NS(get_bool=lambda key: live), NS(brand='tesla' if tesla else 'other')) == (
       started and tesla and not live and marker)
 print("16 passive shadow conditions passed")
+
+def set_sync(target, current, age, *, gas=False, fault=False, active=True, human=False):
+  pulses = []
+  planner = NS(update=lambda *a, **k: None, v231_setsync_target_ms=target, v231_setsync_mono_ms=5000-age)
+  context = NS(_v279_manual_target_mph=lambda: 0, _v229_owner_now=True, frame=1, _long_module=planner,
+               _now_ms=lambda: 5000, _human_cruise_action_time_ms=4990 if human else 0,
+               _v231_setsync_last_button_ms=0, _stw_release_frame=-1,
+               _queue_stalk_pulse=lambda cs, sends, btn: pulses.append(btn) or True)
+  cs = NS(out=NS(gasPressed=gas, accFaulted=fault), stock_cruise_state='ENABLED', stock_cruise_set_speed_ms=current)
+  controller._speed_limit_sync(context, NS(enabled=True, longActive=active), cs, [])
+  return pulses
+
+for speed in (30,40,50,60,70):
+  target = speed * .44704
+  assert set_sync(target, target-3, 700) == [cc.BTN_UP2]
+  assert set_sync(target, target+3, 0) == [cc.BTN_DOWN2]
+  assert not set_sync(target,target,0)
+  for age in (-1, 701):
+    assert not set_sync(target,target-3,age)
+  for opts in (dict(active=False), dict(gas=True), dict(fault=True), dict(human=True)):
+    assert not set_sync(target,target-3,0,**opts)
+  for invalid in (0., -1., float('nan'), float('inf')):
+    assert not set_sync(target, invalid, 0) and not set_sync(invalid, target, 0)
+print("V231 posted speeds, freshness, invalid set speed and intervention gates passed")
