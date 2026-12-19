@@ -98,6 +98,7 @@ jobs:
           git apply --check integration/v1/hybrid-firmware.patch
           git apply integration/v1/hybrid-firmware.patch
           python3 integration/v1/packet_checks.py
+          python3 integration/v1/ownership_pairs.py
           cc -Iopendbc_repo -std=gnu11 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/safety_replay.c -lm -o "$RUNNER_TEMP/safety_replay"
           "$RUNNER_TEMP/safety_replay"
           scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed

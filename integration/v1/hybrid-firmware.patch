@@ -28,10 +28,20 @@
        CANPacket_t to_send;
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
-@@ -332,6 +332,16 @@
+@@ -332,6 +332,26 @@
    bool tesla_stock_aeb;
    // Only rising edges while controls are not allowed are considered for these systems:
    // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
++  // Replay only. Slot 0 is steering, slot 1 is DAS_control.
++  uint8_t hybrid_request[2][8];
++  uint8_t hybrid_selected[8];
++  uint8_t hybrid_counter[2];
++  bool hybrid_synced[2];
++  bool hybrid_main_braking;
++  bool hybrid_long_sample;
++  uint32_t hybrid_long_us;
++  uint32_t hybrid_arrival[2];
++  bool hybrid_selected_op;
 +  bool hybrid_native_steering;
 +  bool hybrid_hold_candidate;
 +  uint32_t hybrid_steer_us;
@@ -45,7 +55,7 @@
    bool tesla_stock_lkas;
    bool tesla_stock_lkas_prev;
    // Only Summon is currently supported due to Autopark not setting Autopark state properly
-@@ -419,6 +429,8 @@
+@@ -419,6 +439,8 @@
    const safety_hooks *hooks;
  } safety_hook_config;
  
@@ -56,10 +66,66 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,57 @@
+@@ -187,7 +187,120 @@
    return valid;
  }
  
++// This decision is consumed by the replay harness only. Never edit RX data.
++static uint8_t hybrid_sum(const uint8_t *data, bool steer) {
++  uint32_t sum = steer ? 0x8CU : 0xBBU;  // PT shares the chassis checksum seed
++  for (unsigned i = 0U; i < (steer ? 3U : 7U); ++i) {
++    sum += data[i];
++  }
++  return (uint8_t)(sum & 0xFFU);
++}
++
++static bool hybrid_frame_ok(const CANPacket_t *msg, bool steer) {
++  return (msg->data_len_code == (steer ? 4U : 8U)) && (msg->extended == 0U) &&
++         (msg->fd == 0U) && (msg->returned == 0U) && (msg->rejected == 0U) &&
++         (msg->data[steer ? 3U : 7U] == hybrid_sum(msg->data, steer));
++}
++
++static bool hybrid_ready(void) {
++  return safety.hybrid_observed && !safety.hybrid_main_braking && safety.controls_allowed && !safety.brake_pressed &&
++         !safety.gas_pressed && !safety.tesla_stock_aeb && !safety.relay_malfunction &&
++         !safety.safety_rx_checks_invalid && !safety_redundancy_fault;
++}
++
++static void hybrid_select(const CANPacket_t *msg, bool valid, bool steer) {
++  const unsigned slot = steer ? 0U : 1U;
++  const uint8_t count = steer ? (msg->data[2] & 15U) : (msg->data[6] >> 5);
++  const uint32_t period = steer ? 20000U : 40000U;
++  const uint32_t elapsed = safety_ts - safety.hybrid_arrival[slot];
++  const bool frame_ok = valid && hybrid_frame_ok(msg, steer);
++  const bool sequenced = safety.hybrid_synced[slot] && (elapsed >= (period / 2U)) &&
++                         (elapsed <= (period + (period / 2U))) &&
++                         (count == ((safety.hybrid_counter[slot] + 1U) & (steer ? 15U : 7U)));
++  safety.hybrid_synced[slot] = frame_ok;
++  safety.hybrid_arrival[slot] = safety_ts;
++  safety.hybrid_counter[slot] = count;
++  const bool eligible = steer ? (safety.hybrid_steer_sample && !safety.hybrid_native_steering &&
++                                 !safety.tesla_stock_lkas && !safety.steering_disengage) :
++                                (safety.hybrid_long_sample && safety.hybrid_v229_requested &&
++                                 ((msg->data[2] & 3U) == 0U) && ((msg->data[1] >> 4) == 4U));
++  safety.hybrid_selected_op = frame_ok && sequenced && eligible && hybrid_ready();
++  for (unsigned i = 0U; i < (steer ? 4U : 8U); ++i) {
++    safety.hybrid_selected[i] = safety.hybrid_selected_op ? safety.hybrid_request[slot][i] : msg->data[i];
++  }
++  if (safety.hybrid_selected_op) {
++    if (steer) {
++      safety.hybrid_selected[2] = (safety.hybrid_selected[2] & 0xF0U) | count;
++    } else {
++      safety.hybrid_selected[6] = (safety.hybrid_selected[6] & 0x1FU) | (count << 5);
++    }
++    safety.hybrid_selected[steer ? 3U : 7U] = hybrid_sum(safety.hybrid_selected, steer);
++  }
++  if (steer) {
++    safety.hybrid_steer_sample = false;
++  } else {
++    safety.hybrid_long_sample = false;
++  }
++}
++
 +// Replay-only observation. Never set controls_allowed, activate a template
 +// or pass this internal carrier to the physical CAN transmit queue.
 +static void hybrid_observe(const CANPacket_t *packet, uint32_t now) {
@@ -74,6 +140,9 @@
 +  bool unity = valid && ((packet->data[5] & 0xC1U) == 0x80U);
 +  bool config_valid = valid && ((packet->data[5] & 1U) == 0U) && ((packet->data[5] & 0xC0U) != 0xC0U);
 +  safety.hybrid_capabilities = config_valid ? (packet->data[4] & 0x18U) : 0U;
++  if (!safety.hybrid_v229_requested || ((now - safety.hybrid_seen_us) > 150000U)) {
++    safety.hybrid_long_sample = false;
++  }
 +  if (hybrid) {
 +    safety.hybrid_capabilities |= packet->data[4] & 0x20U;
 +  }
@@ -102,6 +171,9 @@
 +  if (!safety.hybrid_observed || ((now - safety.hybrid_steer_us) > 60000U)) {
 +    safety.hybrid_hold_candidate = false;
 +  }
++  if (!safety.hybrid_observed || ((now - safety.hybrid_long_us) > 40000U)) {
++    safety.hybrid_long_sample = false;
++  }
 +  if (age > 250000U) {
 +    safety.hybrid_v229_requested = false;
 +  }
@@ -110,15 +182,16 @@
  static bool rx_hook_copy(const CANPacket_t *msg) {
 +  if (safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) {
 +    hybrid_expire(safety_ts);
++    safety.hybrid_selected_op = false;
 +  }
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -208,6 +258,22 @@
+@@ -208,6 +321,34 @@
      }
    }
  
-+  // Observe handover only. A held sample must never survive a loss of
++  // Replay handover. A held sample must never survive a loss of
 +  // eligibility. Clearing the veto does not restore an old sample.
 +  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
 +      ((safety_setup.current_safety_param & 0x40U) != 0U)) {
@@ -127,28 +200,41 @@
 +                                      (msg->extended != 0U) || (msg->fd != 0U) ||
 +                                      ((msg->data[2] >> 6) != 0U);
 +    }
++    if ((msg->addr == 0x2B9U) && (msg->bus == 2U) && !safety_setup.tesla_legacy_external_panda &&
++        !safety_setup.tesla_legacy_hw1) {
++      safety.hybrid_main_braking = !hybrid_frame_ok(msg, false) || ((msg->data[2] & 3U) != 0U);
++    }
++    if (!valid || !hybrid_ready()) {
++      safety.hybrid_long_sample = false;
++      safety.hybrid_steer_sample = false;
++    }
 +    if (!valid || !safety.controls_allowed || safety.steering_disengage || safety.brake_pressed ||
 +        safety.relay_malfunction || safety.tesla_stock_aeb || safety.hybrid_native_steering) {
 +      safety.hybrid_steer_sample = false;
 +      safety.hybrid_hold_candidate = false;
++    }
++    const bool steer = (msg->addr == 0x488U) && !safety_setup.tesla_legacy_external_panda;
++    if ((msg->bus == 2U) && (steer || (msg->addr == safety_setup.tesla_legacy_das_control_msg))) {
++      hybrid_select(msg, valid, steer);
 +    }
 +  }
 +
    return valid;
  }
  
-@@ -223,6 +289,10 @@
+@@ -223,6 +364,11 @@
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
 +  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) && (msg->addr == 0x659U)) {
++    hybrid_expire(safety_ts);
 +    hybrid_observe(msg, safety_ts);
 +    return false;
 +  }
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -233,6 +303,26 @@
+@@ -233,6 +379,42 @@
      safety_allowed = safety_setup.current_hooks->tx(msg);
    }
  
@@ -169,13 +255,29 @@
 +                                   ((msg->data[2] >> 6) == 1U) && ((sum & 0xFFU) == msg->data[3]);
 +      safety.hybrid_hold_candidate = safety.hybrid_steer_sample;
 +      safety.hybrid_steer_us = safety_ts;
++      for (unsigned i = 0U; i < 4U; ++i) {
++        safety.hybrid_request[0][i] = msg->data[i];
++      }
++    } else if (msg->addr == safety_setup.tesla_legacy_das_control_msg) {
++      // Main chassis packets have no direct TX permission. Check the
++      // identical PT envelope for offline comparison only.
++      bool main_shadow = !safety_setup.tesla_legacy_external_panda && !safety_setup.tesla_legacy_hw1 &&
++                         ((safety_setup.current_safety_param & 16U) != 0U);
++      safety.hybrid_long_sample = (main_shadow || (whitelisted && safety_allowed)) && hybrid_ready() &&
++                                  tesla_legacy_long_ok(msg) &&
++                                  safety.hybrid_v229_requested && (msg->bus == 0U) &&
++                                  hybrid_frame_ok(msg, false) && ((msg->data[1] >> 4) == 4U);
++      safety.hybrid_long_us = safety_ts;
++      for (unsigned i = 0U; i < 8U; ++i) {
++        safety.hybrid_request[1][i] = msg->data[i];
++      }
 +    }
 +    return false;
 +  }
    return !safety.relay_malfunction && whitelisted && safety_allowed;
  }
  
-@@ -272,6 +362,9 @@
+@@ -272,6 +454,9 @@
  }
  
  static void tick_copy(void) {
@@ -185,7 +287,26 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -429,6 +522,47 @@
+@@ -406,7 +591,17 @@
+   bool valid_b = rx_hook_copy(msg);
+   current_copy = &safety_a;
+   bool valid = rx_hook_copy(msg);
+-  (void)safety_redundancy_check(valid == valid_b);
++  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++      ((safety_setup.current_safety_param & 0x40U) != 0U) &&
++      ((msg->addr == 0x488U) || (msg->addr == safety_setup.tesla_legacy_das_control_msg))) {
++    if (!safety_redundancy_check((valid == valid_b) && safety_states_equal())) {
++      safety_a.state.hybrid_selected_op = false;
++      safety_b.state.hybrid_selected_op = false;
++      return false;
++    }
++  } else {
++    (void)safety_redundancy_check(valid == valid_b);
++  }
+   return valid;
+ }
+ 
+@@ -429,6 +624,55 @@
    return destination_bus;
  }
  
@@ -222,6 +343,14 @@
 +             (packet->returned == 0U) && (packet->rejected == 0U) && safety_rx_hook(packet);
 +    if (*valid) {
 +      destination = safety_fwd_hook_packet(bus_num, packet);
++    } else if ((safety_setup.current_safety_param & 0x40U) != 0U) {
++      // Bad headers can short circuit before rx_hook_copy sees the frame.
++      safety_a.state.hybrid_long_sample = false;
++      safety_b.state.hybrid_long_sample = false;
++      safety_a.state.hybrid_synced[1] = false;
++      safety_b.state.hybrid_synced[1] = false;
++      safety_a.state.hybrid_selected_op = false;
++      safety_b.state.hybrid_selected_op = false;
 +    }
 +  } else {
 +    destination = safety_fwd_hook_packet(bus_num, packet);
@@ -233,3 +362,92 @@
  // 1Hz safety function called by main
  void safety_tick(void) {
    safety_ts = microsecond_timer_get();
+--- a/opendbc_repo/opendbc/safety/modes/tesla_legacy.h
++++ b/opendbc_repo/opendbc/safety/modes/tesla_legacy.h
+@@ -73,6 +73,41 @@
+   }
+ }
+ 
++static bool tesla_legacy_long_ok(const CANPacket_t *msg) {
++  const LongitudinalLimits TESLA_LONG_LIMITS = {
++    .max_accel = 425,       // 2 m/s^2
++    .min_accel = 288,       // -3.48 m/s^2
++    .inactive_accel = 375,  // 0. m/s^2
++  };
++
++  bool violation = false;
++  // No AEB events may be sent by openpilot
++  uint8_t aeb_event = msg->data[2] & 0x03U;
++  if (aeb_event != 0U) {
++    violation = true;
++  }
++
++  // Don't send long/cancel messages when the stock AEB system is active
++  if (safety.tesla_stock_aeb) {
++    violation = true;
++  }
++
++  uint32_t raw_accel_max = (GET_BYTES_LE(msg, 5, 2) >> 4) & 0x1FFU;
++  uint32_t raw_accel_min = (GET_BYTES_LE(msg, 4, 2) >> 3) & 0x1FFU;
++  const uint32_t inactive_accel = (uint32_t)TESLA_LONG_LIMITS.inactive_accel;
++
++  // Prevent both acceleration from being negative, as this could cause the car to reverse after coming to standstill
++  if ((raw_accel_max < inactive_accel) && (raw_accel_min < inactive_accel)) {
++    violation = true;
++  }
++
++  // Don't allow any acceleration limits above the safety limits
++  const bool max_accel_violation = longitudinal_accel_checks((int)raw_accel_max, TESLA_LONG_LIMITS);
++  const bool min_accel_violation = longitudinal_accel_checks((int)raw_accel_min, TESLA_LONG_LIMITS);
++  violation = violation || max_accel_violation || min_accel_violation;
++  return !violation;
++}
++
+ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
+   const AngleSteeringLimits TESLA_STEERING_LIMITS = {
+     .max_angle = 3600,  // 360 deg, EPAS faults above this
+@@ -85,12 +120,6 @@
+     .slip_factor = -0.0005666493436310427f,  // calc_slip_factor(VM)
+     .steer_ratio = 15.f,
+     .wheelbase = 2.96f,
+-  };
+-
+-  const LongitudinalLimits TESLA_LONG_LIMITS = {
+-    .max_accel = 425,       // 2 m/s^2
+-    .min_accel = 288,       // -3.48 m/s^2
+-    .inactive_accel = 375,  // 0. m/s^2
+   };
+ 
+   const bool external_panda = safety_setup.tesla_legacy_external_panda;
+@@ -121,30 +150,7 @@
+ 
+   // DAS_control: longitudinal control message
+   if ((external_panda || safety_setup.tesla_legacy_hw1) && (msg->addr == safety_setup.tesla_legacy_das_control_msg)) {
+-    // No AEB events may be sent by openpilot
+-    uint8_t aeb_event = msg->data[2] & 0x03U;
+-    if (aeb_event != 0U) {
+-      violation = true;
+-    }
+-
+-    // Don't send long/cancel messages when the stock AEB system is active
+-    if (safety.tesla_stock_aeb) {
+-      violation = true;
+-    }
+-
+-    uint32_t raw_accel_max = (GET_BYTES_LE(msg, 5, 2) >> 4) & 0x1FFU;
+-    uint32_t raw_accel_min = (GET_BYTES_LE(msg, 4, 2) >> 3) & 0x1FFU;
+-    const uint32_t inactive_accel = (uint32_t)TESLA_LONG_LIMITS.inactive_accel;
+-
+-    // Prevent both acceleration from being negative, as this could cause the car to reverse after coming to standstill
+-    if ((raw_accel_max < inactive_accel) && (raw_accel_min < inactive_accel)) {
+-      violation = true;
+-    }
+-
+-    // Don't allow any acceleration limits above the safety limits
+-    const bool max_accel_violation = longitudinal_accel_checks((int)raw_accel_max, TESLA_LONG_LIMITS);
+-    const bool min_accel_violation = longitudinal_accel_checks((int)raw_accel_min, TESLA_LONG_LIMITS);
+-    violation = violation || max_accel_violation || min_accel_violation;
++    violation = !tesla_legacy_long_ok(msg) || violation;
+   }
+ 
+   return !violation;

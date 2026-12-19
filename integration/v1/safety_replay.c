@@ -128,7 +128,7 @@ static void test_extension_isolation(void) {
 static void test_handover(void) {
   CANPacket_t heartbeat = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
   CANPacket_t steer = {.addr=0x488, .data_len_code=4, .data={0x40,0,0x41,0x0d}};
-  CANPacket_t idle = {.addr=0x488, .bus=2, .data_len_code=4};
+  CANPacket_t idle = {.addr=0x123, .data_len_code=4};
   CANPacket_t veto[] = {
     {.addr=0x488, .bus=2, .data_len_code=4, .data={[2]=0x40}},
     {.addr=0x488, .bus=2, .data_len_code=4, .data={[2]=0x80}},
@@ -171,7 +171,72 @@ static void test_handover(void) {
   puts("Hybrid handover expiry, six vetoes, no stale revival and mirrored re-entry tests passed");
 }
 
+static void test_selection(bool steer, bool external) {
+  unsigned period = steer ? 20000U : 40000U;
+  for (int scenario = 0; scenario <= 12; ++scenario) {
+    reset_mode(external ? 85 : 81);
+    timer_cnt = UINT32_MAX - 5000U;
+    SAFETY_SET(controls_allowed, true);
+    CANPacket_t heartbeat = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
+    CANPacket_t native = {.addr=steer ? 0x488U : (external ? 0x2bfU : 0x2b9U),
+                          .bus=2, .data_len_code=steer ? 4U : 8U};
+    unsigned last = steer ? 3U : 7U;
+    native.data[1] = steer ? 0U : 0x40U;
+    native.data[last-1U] = steer ? 15U : 0xE0U;
+    native.data[last] = hybrid_sum(native.data, steer);
+    assert(safety_rx_hook(&native) && !safety.hybrid_selected_op);
+    assert(!safety_tx_hook(&heartbeat));
+    CANPacket_t request = native;
+    request.bus = 0;
+    request.data[0] = steer ? 0x40U : 0x10U;
+    request.data[2] = steer ? 0x41U : 0U;
+    if (!steer) {
+      request.data[4] = 0xB8U;
+      request.data[5] = 0x7BU;
+      request.data[6] = 0x17U;
+    }
+    request.data[last] = hybrid_sum(request.data, steer);
+    if (scenario == 1) request.data[last] ^= 1U;
+    assert(!safety_tx_hook(&request));
+    timer_cnt += period;
+    if (scenario != 2) native.data[last-1U] = 0U;
+    if (scenario == 3) ++timer_cnt;
+    if (scenario == 4) native.data[2] = steer ? 0x80U : 1U;
+    if (scenario == 5) SAFETY_SET(brake_pressed, true);
+    if (scenario == 6) SAFETY_SET(gas_pressed, true);
+    if (scenario == 7) SAFETY_SET(relay_malfunction, true);
+    if (scenario == 8) SAFETY_SET(controls_allowed, false);
+    if (scenario == 9) {
+      heartbeat.data[5] |= 1U;
+      assert(!safety_tx_hook(&heartbeat));
+    }
+    if (scenario == 10) safety_b.state.hybrid_request[steer ? 0 : 1][0] ^= 1U;
+    if (scenario == 11) SAFETY_SET(safety_rx_checks_invalid, true);
+    native.data[last] = hybrid_sum(native.data, steer);
+    if (scenario == 12) native.data[last] ^= 1U;
+    bool valid = false;
+    (void)safety_receive_packet(2, &native, &valid);
+    assert(safety_states_equal() && safety_redundancy_fault == (scenario == 10));
+    assert(safety.hybrid_selected_op == (scenario == 0));
+    if (scenario == 10) safety_redundancy_fault = false;  // simulated power cycle after fault injection
+    if (scenario == 0) {
+      assert(valid && native.data[0] == 0U);
+      assert(safety.hybrid_selected[0] == request.data[0]);
+      assert(safety.hybrid_selected[last] == hybrid_sum(safety.hybrid_selected, steer));
+      assert(safety.hybrid_selected[last-1U] == (steer ? 0x40U : 0x17U));
+      timer_cnt += period;
+      native.data[last-1U] = steer ? 1U : 0x20U;
+      native.data[last] = hybrid_sum(native.data, steer);
+      assert(safety_rx_hook(&native) && !safety.hybrid_selected_op);
+    }
+  }
+}
+
 int main(void) {
+  test_selection(true, false);
+  test_selection(false, false);
+  test_selection(false, true);
+  puts("39 dual-copy ownership scenarios passed for steering, chassis and powertrain");
   test_handover();
   for (int sign=-1; sign<=1; sign+=2) {
     test_reentry_sequence(sign, false);

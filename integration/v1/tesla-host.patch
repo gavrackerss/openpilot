@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,1990 @@
+@@ -1,81 +1,1991 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -932,6 +932,16 @@
 +
 +
 +
++  def _hybrid_steering_cycle(self, eligible):
++    # Track vetoes at 100 Hz. A restart is only consumed by a 50 Hz output.
++    if not eligible:
++      self._hybrid_owned_last = False
++    if self.frame % 2 or not eligible:
++      return False
++    restart = not self._hybrid_owned_last
++    self._hybrid_owned_last = True
++    return restart
++
 +  def _blend_target(self, CS, target):
 +    # No synthetic lane-change nudge, accumulated bias or change to HSO.
 +    if not self._vtb:
@@ -1834,8 +1844,9 @@
 +    hybrid_owned = bool(hybrid_native_ap and lat_active and not native_ap_lateral_active and
 +                        not (native_alc_owns_steer or native_alc_handback or blocked_alc or
 +                             self._hybrid_coop_rearm or self._hybrid_coop_failed))
-+    if hybrid_native_ap and not hybrid_owned:
-+      self._hybrid_owned_last = False
++    if native_supervised_coop:
++      hybrid_owned = hybrid_owned and v212_ready
++    restart = self._hybrid_steering_cycle(hybrid_owned)
 +    # Steering (50Hz)
      if self.frame % 2 == 0:
 -      # Angular rate limit based on speed
@@ -1844,17 +1855,10 @@
 -      if isinstance(self.tesla_can, TeslaCANRaven):
 -        cntr = (self.frame // 2) % 16
 -        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
-+      restart = hybrid_owned and not self._hybrid_owned_last
-+      self._hybrid_owned_last = hybrid_owned
 +      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
 +          native_alc_owns_steer or native_alc_handback or blocked_alc or
 +          (int(self.frame) < int(self._steer_warmup_until_frame)) or
 +          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
-+        apply_angle = float(CS.out.steeringAngleDeg)
-+      elif hybrid_native_ap and self._hybrid_coop_rearm:
-+        # Keep the requested angle pinned to the measured wheel through both the physical override
-+        # and the EPAS re-arm phase. Panda temporarily converts the car-facing carrier to type 0;
-+        # once real EPAS health is stable, type 1 resumes from the driver's actual wheel position.
 +        apply_angle = float(CS.out.steeringAngleDeg)
        else:
 -        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
@@ -1897,10 +1901,7 @@
 +
 +      if self.CP.carFingerprint in LEGACY_CARS:
 +        counter = (self.frame // 2) % 16
-+        # In Hybrid mode this bus-0 packet is a TEMPLATE only: panda validates/caches it, blocks
-+        # direct TX, then substitutes it onto the next genuine native-AP 0x488 while preserving
-+        # native cadence/counter. Use a fixed non-zero template counter because panda discards it;
-+        # this avoids the overlay cache's zero-counter guard dropping every 16th template.
++        # The isolated firmware consumes Hybrid templates in replay only.
 +        if ((not hybrid_native_ap) or hybrid_owned) and not (native_alc_owns_steer or native_alc_handback or blocked_alc):
 +          template_counter = 1 if hybrid_native_ap else counter
 +          can_sends.append(

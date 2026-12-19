@@ -51,3 +51,15 @@ def check_legacy(controller):
     controller._vtb=False
   assert not hasattr(controller,'_process_lane_telemetry') and not hasattr(controller,'_ic_lane_model_state')
   print('Opposing physical torque, synthetic nudge isolation, both signs, off and invalid input passed')
+  previous = controller.frame
+  for start in (0,1):
+    controller._hybrid_owned_last=False
+    sequence=[]
+    for frame in range(start,16):
+      controller.frame=frame
+      if controller._hybrid_steering_cycle(frame not in (5,10,11,12)):
+        sequence.append(frame)
+    assert sequence==[2*start,6,14]
+  controller.frame=previous
+  controller._hybrid_owned_last=False
+  print('Odd-cycle veto, even-cycle veto and measured restart scheduling passed')
