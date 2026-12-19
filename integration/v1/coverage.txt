@@ -1,0 +1,50 @@
+01 Host | Eight persistent configurations and mutual exclusion | Confirm physical TACC and steering handback
+02 Replay | Host encoder, private carrier rejection, timer wrap and malformed packets | Qualify ownership on both Pandas
+03 Replay | VM sweeps, 20 ms freshness, 60 ms hold observation, cancellation and mirrored rate rejection | Resolve the three re-entry steps with closed-loop feedback
+04 Replay | EPAS hands and fault vetoes revoke the shadow sample | Test HSO threshold, delay and sustained override
+05 Host | Tap, blind spot, timeout and one-lane scenarios | Check other brands and simultaneous stalk events
+06 Replay | 512 readiness combinations and 64 route combinations | Verify native handback on recorded paired streams with indicator hold
+07 Open | No cluster rendering test | Compare IC status, line quality and suppression to native AP
+08 Open | Host preferences only | Check receiving side and zero-speed engagement on a bench
+09 Open | UI marks the experimental preference inactive | Verify isolation and defaults across restarts
+10 Open | VTB setting present, consumer unverified | Trace a measurable steering effect
+11 Replay | Synthetic first AEB, release and malformed tests for 12 configurations | Verify radar offset, inversion, SGU handling and real AEB arbitration
+12 Replay | 32 ownership combinations and direct TX isolation | Check standstill priming, genuine carrier cadence and complete handback
+13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
+14 Host | Manual release, gas veto, one-second latch and bounded retries | Verify actual native resume acceptance
+15 Host | All seven follow settings and invalid fallback | Confirm initial CAN sample and both MPC paths
+16 Host | SET transitions, 700 ms cutoff and missing cruise value cases | Confirm driver ceiling and instrument cluster over a drive
+17 Host | Relative and absolute offsets in both units with Tesla UI priority | Check map source arbitration and manual return to automatic
+18 Host | Triple-pull timing, latch, preset and temporary file reset | Check interaction with manual presets on device
+19 Open | No close or stuck lead trace validated | Compare legacy and Autospeed outputs over identical scenes
+20 Open | No recorded stop and launch comparison | Validate actuator delay, lead stop and release suppression
+21 Open | Native Autospeed remains selected | Document DEC retirement and compare AccelBoost for both custom models
+22 Open | No turn-guard integration proof | Compare sharp bends and exits for both Jetlink choices
+23 Host | USB detection and native model load, fallback and retry simulations | Cold boot on actual hardware with and without a phone
+24 Host | Pinned v23 catalogue, 55 modern plus separate v17 fallback | Verify real downloads, favourites, refresh and cache clearing
+25 Host | Split and combined queue allocation, action extraction and wrapper exit | Run a verified downloaded bundle on target QCOM
+26 Host | Bundle selection, session latch and fallback | Repeat actual ignition cycles and watch for a logo hang
+27 Host | CTM, LS2, off and failed selection cases | Verify new per-engine qualification and parked exclusions
+28 Open | No new G6 execution captured | Verify APK, engine, runtime, three LS2 pairs and strict NPU telemetry
+29 Host | Packed input layout, transforms and single-use warp | Compare camera timing and actions against captured tensors
+30 Host | Recorded UDP and TCP selection | Test actual tether, retry, batched sends and USB role switching
+31 Host | Packed warp abort, reuse and single dispatch | Test peer loss during each phase and qualify preload separately
+32 Host | Shared hold and lag constants | Exercise real delayed packets and queue saturation
+33 Host | CTM recovery boundary cases | Test asynchronous backlog, loss and promotion on a device
+34 Open | No LS2 headroom or no-frames reproduction on 1.0 | Capture first response and queue timing on G6
+35 Host | Rotating Tinygrad CPU buffers cleared in both roles | Verify QCOM zero-copy mapping and fallback deadline
+36 Host | Short, mixed, incomplete and fifth-frame synthetic failures | Run real 64-frame comparisons for each engine
+37 Host | Both HUD update methods with stale cluster speed and missing SET | Verify actual rendering and unit transitions
+38 Host | Manual sign callbacks, two taps, timeout and clear | Check touch routing on both displays
+39 Open | Additional lane selector remains unverified | Match historical UI and cluster evidence
+40 Host | Exclusive Tesla callbacks and model labels | Exercise full navigation and refresh on hardware
+41 Host | Sound preference tests retain refusal and warnings | Verify sleep alerts and actual audio
+42 Host | 100 simulated camera switching cycles | Count real readers and check for black frames
+43 Host | OSM persistence and temporary storage accounting | Exercise native download, update, deletion and restart
+44 Host | Cereal download and cancel messages with mocked transport | Verify binary consumption, progress and downstream outputs
+45 Open | Camera speed detection marked unavailable | Restore and validate UK speed sign producer offline
+46 Host | All 16 V275 activation combinations | Verify passive V220 and V230 output isolation
+47 Open | Native boot ordering retained | Verify cold boot, fingerprint and firmware sequencing
+48 Host | Dual-Panda recovery simulation and compiled pandad | Exercise physical USB and SPI recovery
+49 Host | Dependency checks and native and patched MCU builds | Confirm executable modes, AGNOS packaging and ABI on hardware
+50 Open | Register guard rejects incomplete promotion | Resolve history conflicts, revalidate combined tree and rehearse rollback

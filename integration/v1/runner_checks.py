@@ -102,3 +102,17 @@ plan[:, :, 3] = 15
 moving = state.action({"plan": plan}, prev, .2, .2, 15.)
 assert not moving.shouldStop and abs(moving.desiredCurvature) < 1e-6 and abs(moving.desiredAcceleration) < 1e-6
 print("SunnyPilot split and combined queues, stationary and moving actions passed")
+
+from openpilot import jetlink_native_authority as ls2
+from openpilot import jetlink_v2_native_authority as ctm
+
+for name, expected in [('HOLD_FRAME_S', .046), ('PROVING_MAX_POST_SETTLE_HOLDS', 3),
+                       ('PROVING_MAX_CONSECUTIVE_HOLDS', 2), ('LIVE_HOLDS_ALLOWED', 40), ('PIPELINE_MAX_FRAME_LAG', 2)]:
+  assert getattr(ls2, 'LS2_' + name) == getattr(ctm, 'V2_' + name) == expected
+assert ctm._v2_recovery_reply_healthy(.15, 38000)
+assert not ctm._v2_recovery_reply_healthy(.150001, 38000)
+assert not ctm._v2_recovery_reply_healthy(.15, 38001)
+for args, decision in [((29,19,5,0,0),'wait'), ((30,19,5,0,0),'reject'), ((30,20,4,0,0),'reject'),
+                       ((30,20,5,8,0),'promote'), ((30,20,5,9,0),'reject'), ((29,19,0,5,5),'reject')]:
+  assert ctm._v2_recovery_status(*args)[0] == decision
+print("LS2 and CTM timing constants and CTM recovery boundary tests passed")

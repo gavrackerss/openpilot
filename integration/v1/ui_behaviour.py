@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     osm.OSMLayout._send_mapd(panel, osm.MAPD_DOWNLOAD, "nation.US")
     osm.OSMLayout._send_mapd(panel, osm.MAPD_CANCEL_DOWNLOAD)
     sent = [call.args[1].mapdIn for call in panel._pm.send.call_args_list]
-    assert sent[0].str == 'nation.US' and int(sent[0].type) == 0 and int(sent[1].type) == 27
+    assert sent[0].str == 'nation.US' and sent[0].type.raw == 0 and sent[1].type.raw == 27
 print("OSM persisted selection, legacy storage and serialized download/cancel commands passed")
 
 bar = NS(_is_tesla=lambda: True, _actual_set_mph=45, _pending=0, _pending_until=0,
@@ -69,3 +69,28 @@ with patch.object(signs,'ui_state',ui), patch.object(signs.rl,'check_collision_p
   tap(0)
   bar._params.put.assert_called_once_with(signs.PARAM, 0)
 print("Onroad sign callbacks, timeout, engagement guard and immediate clear passed")
+
+from openpilot.selfdrive.ui.onroad import hud_renderer as standard
+from openpilot.selfdrive.ui.mici.onroad import hud_renderer as mici
+
+
+class Messages(dict):
+  recv_frame = {'carParams': 1}
+
+
+car = NS(vCruiseCluster=105., vEgo=10., vEgoCluster=75., cruiseState=NS(speedCluster=0.))
+cp = NS(brand="tesla")
+msgs = Messages(carParams=cp, carState=car, selfdriveState=NS(enabled=False, personality='standard'))
+view = NS(sm=msgs, received_since_started=lambda name: True, started_frame=0, CP=cp)
+for module in (standard, mici):
+  hud = NS(_personality='', _engaged=False, set_speed=module.SET_SPEED_NA, v_ego_cluster_seen=False)
+  with patch.object(module, 'ui_state',view):
+    for metric in (True,False):
+      view.is_metric = metric
+      car.cruiseState.speedCluster = 0.
+      module.HudRenderer._update_state(hud)
+      assert not hud.is_cruise_set and abs(hud.speed - (36. if metric else 22.3694)) < .01
+      car.cruiseState.speedCluster = 20.
+      module.HudRenderer._update_state(hud)
+      assert hud.is_cruise_set and abs(hud.set_speed - (72. if metric or module is mici else 44.7387)) < .01
+print("Both Tesla HUDs used live ego speed and rejected a false 105 km/h set speed")

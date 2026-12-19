@@ -4,6 +4,14 @@ Do not install or flash this candidate. The upstream XNOR firmware and its dual 
 
 Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and comma 8773a6b3f7a9. Keep xnor-dev at 122dc2ce03c5 as the rollback reference. Each row needs explicit evidence against the integrated candidate.
 
+## Current validation scope
+
+[Per-check findings and remaining work](coverage.txt) follow the IDs below. Host means a desktop test, Replay means an isolated safety or recorded-input test, and Open means no adequate behavioural test. These are coverage descriptions. Only a successful CI run on the corresponding commit supports the listed automated tests. None of these labels approves a release.
+
+[The model and handover run](https://github.com/gavrackerss/openpilot/actions/runs/50420106477) checked both launch paths, 55 modern catalogue entries and the separate legacy OPM10V3 build. The [pinned sunnypilot catalogue](https://github.com/sunnypilot/sunnypilot-models/tree/ec7542d78eabc185aec52601c7b0b1b22ad0b5e7/docs) references a different Tinygrad revision from the XNOR checkout. Catalogue compatibility alone cannot establish that a downloaded pickle executes. The [1.0 release notes](https://blog.comma.ai/1.0release/) identify Scarab as the on-device model and Springbok as the Chestnut model.
+
+Six simulated vetoes revoke the steering observation. The old 60 ms hold window is tracked separately from 20 ms sample freshness. Neither can transmit a template. Three old route logs produced 3,808 active steering samples. The replay rejected ten with controls disabled and three for a 5.3 degree change against a 4.5 degree per-step bound. The compiled tests reproduce that boundary with both signs. Starting the simulated path near the measured wheel angle passed without changing the limits. Physical handover still needs independent validation.
+
 | ID | Feature | State | Evidence required | History |
 |---|---|---|---|---|
 | 1 | Hybrid Native AP and Unity | HOST ONLY | Mutually exclusive settings, restart persistence, native steering and TACC ownership, OP-long and PCM distinction. Check real handover and reversion in replay. | [#15](https://github.com/gavrackerss/openpilot/pull/15) [#23](https://github.com/gavrackerss/openpilot/pull/23) [#25](https://github.com/gavrackerss/openpilot/pull/25) |

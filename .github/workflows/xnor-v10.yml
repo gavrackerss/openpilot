@@ -19,6 +19,8 @@ jobs:
           test "$(git rev-parse HEAD:panda)" = a797998a582bf61aecfd551851039944c87f0973
           test "$(git rev-parse HEAD:opendbc_repo)" = 6f035f1c761ce31e6c2730835de4e755d8e6527f
           python3 integration/v1/check_register.py
+          python3 integration/v1/coverage_check.py
+          python3 integration/v1/startup_checks.py
           python3 integration/v1/panda_recovery_test.py
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
