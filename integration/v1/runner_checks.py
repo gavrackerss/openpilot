@@ -109,10 +109,14 @@ from openpilot import jetlink_v2_native_authority as ctm
 for name, expected in [('HOLD_FRAME_S', .046), ('PROVING_MAX_POST_SETTLE_HOLDS', 3),
                        ('PROVING_MAX_CONSECUTIVE_HOLDS', 2), ('LIVE_HOLDS_ALLOWED', 40), ('PIPELINE_MAX_FRAME_LAG', 2)]:
   assert getattr(ls2, 'LS2_' + name) == getattr(ctm, 'V2_' + name) == expected
-assert ctm._v2_recovery_reply_healthy(.15, 38000)
-assert not ctm._v2_recovery_reply_healthy(.150001, 38000)
-assert not ctm._v2_recovery_reply_healthy(.15, 38001)
-for args, decision in [((29,19,5,0,0),'wait'), ((30,19,5,0,0),'reject'), ((30,20,4,0,0),'reject'),
-                       ((30,20,5,8,0),'promote'), ((30,20,5,9,0),'reject'), ((29,19,0,5,5),'reject')]:
+assert ctm._v2_recovery_reply_healthy(.075, 38000)
+assert not ctm._v2_recovery_reply_healthy(.075001, 38000)
+assert not ctm._v2_recovery_reply_healthy(.075, 38001)
+assert not ctm._v2_recovery_cycle_healthy([], 0)
+assert not ctm._v2_recovery_cycle_healthy([True], 2)
+assert ctm._v2_recovery_cycle_healthy([True], 1)
+for args, decision in [((29,29,12,0,0),'wait'), ((30,30,11,0,0),'wait'),
+                       ((30,30,12,8,0),'promote'), ((30,30,12,9,0),'reject'),
+                       ((29,19,0,5,5),'reject'), ((50,29,0,8,0),'reject')]:
   assert ctm._v2_recovery_status(*args)[0] == decision
 print("LS2 and CTM timing constants and CTM recovery boundary tests passed")

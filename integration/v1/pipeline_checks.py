@@ -48,6 +48,8 @@ def adapter(file,cls):
       if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id.startswith(
           ('V2_','LS2_','HOLDS_IN_A_ROW','PROVING_FRAMES','HOLD_WINDOW','SETTLING_FRAMES')):
         body.append(n)
+      if path == file and isinstance(n,ast.FunctionDef) and n.name in ('_v2_preload_ready',):
+        body.append(n)
   body.append(select(file,cls))
   exec(compile(ast.Module(body,[]),file,'exec'),env)
   return env[cls]
@@ -80,6 +82,21 @@ for file,cls in [('openpilot/jetlink_native_authority.py','LS2JetlinkModelState'
   for i in range(64):
     assert not cycle(a,1)
   assert not cycle(a,2)
+  if cls.startswith('V2'):
+    # An AheadWarp object exists throughout its 48-frame row-timing
+    # calibration. It must stay on the pipelined path until it has actually
+    # supplied a verified published frame; object existence alone caused the
+    # field-observed recovery/handback loop.
+    a=ready()
+    a.ahead=NS(timing=None,used=0,off=lambda:None)
+    assert not cycle(a,1)
+    a.ahead.timing=object()
+    a.ahead.used=1
+    primes=a.primes
+    assert a.run(None,None,None)=='prime' and a.primes==primes+1
+    a=ready()
+    a._frame_id=21
+    a.client.last_output='remote'
   assert all(not cycle(a,None) for _ in range(4))
   assert '5 frames' in cycle(a,None)
   a=ready()

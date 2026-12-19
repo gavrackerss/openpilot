@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-VERSION = "ctm-v2-native-authority-candidate-6.5-jetlink-0.10.4"
+VERSION = "ctm-v2-native-authority-candidate-6.6-jetlink-0.10.4"
 # CTM's qualified live authority budget. The Pixel normally executes in
 # ~31-35 ms, while warp/data/send consume another ~8-11 ms on the comma. A
 # 44 ms whole-frame cutoff left only ~33-36 ms to wait for the reply and
@@ -37,16 +37,21 @@ V2_PIPELINE_MAX_FRAME_LAG = 2
 # may be drained on the following model frame while QCOM remains authoritative.
 # Instead prove a bounded healthy remote path, then apply the 46 ms budget
 # immediately when CTM is promoted.
-V2_RECOVERY_MIN_FRESH_FRAMES = 20
-V2_RECOVERY_WINDOW_FRAMES = 30
-V2_RECOVERY_FINAL_FRESH_FRAMES = 5
-V2_RECOVERY_MAX_BAD_REPLIES = 8
-V2_RECOVERY_MAX_CONSECUTIVE_BAD_REPLIES = 4
-V2_RECOVERY_REPLY_DEADLINE_S = 0.150
+V2_RECOVERY_MIN_HEALTHY_CYCLES = 30
+V2_RECOVERY_WINDOW_FRAMES = 50
+V2_RECOVERY_FINAL_HEALTHY_CYCLES = 12
+V2_RECOVERY_MAX_BAD_CYCLES = 8
+V2_RECOVERY_MAX_CONSECUTIVE_BAD_CYCLES = 4
+V2_RECOVERY_REPLY_DEADLINE_S = 0.075
 # Recovery is asynchronous beside QCOM, so observed reply latency is not a
 # live authority deadline. Server execution is still a useful headroom proof:
 # normal CTM V2 is ~32-35 ms; >38 ms leaves too little budget for warp/USB.
 V2_RECOVERY_SERVER_MAX_US = 38_000
+# A recovered session that has remained authoritative for this long has
+# demonstrated substantially more than the shadow proof. Clear the inherited
+# failure streak then, so one old burst cannot leave healthy Jetlink operation
+# carrying a 60-second retry penalty for the rest of the drive.
+V2_FAILURE_STREAK_RESET_S = 10.0
 
 
 def _v2_recovery_reply_healthy(observed_s: float, server_total_us: int) -> bool:
@@ -54,23 +59,46 @@ def _v2_recovery_reply_healthy(observed_s: float, server_total_us: int) -> bool:
   return observed_s <= V2_RECOVERY_REPLY_DEADLINE_S and server_total_us <= V2_RECOVERY_SERVER_MAX_US
 
 
-def _v2_recovery_status(post_settle_frames: int, fresh_frames: int, final_fresh_frames: int,
-                        bad_replies: int, consecutive_bad_replies: int) -> tuple[str, str | None]:
+def _v2_recovery_cycle_healthy(reply_health: list[bool], unanswered: int) -> bool:
+  """A live-shaped recovery cycle has a good reply and no old backlog."""
+  return bool(reply_health) and all(reply_health) and unanswered <= 1
+
+
+def _v2_recovery_status(post_settle_frames: int, healthy_cycles: int, final_healthy_cycles: int,
+                        bad_cycles: int, consecutive_bad_cycles: int) -> tuple[str, str | None]:
   """Return wait/promote/reject for the CTM V2 engaged recovery proof."""
-  if consecutive_bad_replies > V2_RECOVERY_MAX_CONSECUTIVE_BAD_REPLIES:
-    return "reject", "consecutive unhealthy recovery replies"
-  if bad_replies > V2_RECOVERY_MAX_BAD_REPLIES:
-    return "reject", "too many unhealthy recovery replies"
-  if (fresh_frames >= V2_RECOVERY_MIN_FRESH_FRAMES
-      and final_fresh_frames >= V2_RECOVERY_FINAL_FRESH_FRAMES):
+  if consecutive_bad_cycles > V2_RECOVERY_MAX_CONSECUTIVE_BAD_CYCLES:
+    return "reject", "consecutive unhealthy recovery cycles"
+  if bad_cycles > V2_RECOVERY_MAX_BAD_CYCLES:
+    return "reject", "too many unhealthy recovery cycles"
+  if (healthy_cycles >= V2_RECOVERY_MIN_HEALTHY_CYCLES
+      and final_healthy_cycles >= V2_RECOVERY_FINAL_HEALTHY_CYCLES):
     return "promote", None
   if post_settle_frames >= V2_RECOVERY_WINDOW_FRAMES:
     return (
       "reject",
-      f"recovery proof window exhausted ({fresh_frames} healthy, "
-      f"{final_fresh_frames} final healthy, {bad_replies} unhealthy)",
+      f"recovery proof window exhausted ({healthy_cycles} healthy cycles, "
+      f"{final_healthy_cycles} final healthy, {bad_cycles} unhealthy)",
     )
   return "wait", None
+
+
+def _v2_preload_ready(ahead) -> bool:
+  """Whether AheadWarp has proved it can supply a published camera frame.
+
+  Merely constructing AheadWarp is not enough. It spends its first 48 frames
+  measuring sensor row timing, and can later disable itself if that timing is
+  unsafe. Treating either state as active preload selects the synchronous
+  46 ms path before a single image has gone ahead. The field logs showed that
+  exact sequence after recovery: proof passed, then five held frames and a
+  handback before calibration could finish.
+  """
+  return bool(
+    ahead is not None
+    and ahead.off() is None
+    and getattr(ahead, "timing", None) is not None
+    and getattr(ahead, "used", 0) > 0
+  )
 
 
 def _clarity_v2_model_face():
@@ -96,7 +124,7 @@ def _clarity_v2_model_face():
 def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stock"):
   """Stage exact CTM V2 with the resident stock QCOM model as fallback."""
   from jetlink.client import JetlinkClient
-  from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LOST, JoiningModelState, _ahead
+  from jetlink.openpilot.joining import BAD_OUTPUT, BEHIND, LEAVING, LOST, JoiningModelState, _ahead
   from jetlink.protocol import NotFinite
   from jetlink.openpilot.model_state import (
     HOLDS_ALLOWED,
@@ -207,6 +235,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_proving_holds = 0
       self._v2_shadow_frames_lost_seen = self.client.frames_lost
       self._v2_pipeline_fallback_logged = False
+      self._v2_preload_live_logged = False
 
     @property
     def _can_hold(self) -> bool:
@@ -256,12 +285,26 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       # Jetlink 0.10.4's preferred path: the image was warped and sent ahead
       # from camera memory, so the current modeld frame sends only scalar input
       # and can normally receive the same-frame CTM result inside 46 ms.
-      if self.ahead is not None:
+      if _v2_preload_ready(self.ahead):
+        if not self._v2_preload_live_logged:
+          self._log.warning(
+            "xnor-jetlink-v2: early frame preload calibrated and supplying authority frames"
+          )
+          self._v2_preload_live_logged = True
         return super().run(bufs, transforms, inputs, after_enqueue)
 
       if not self._v2_pipeline_fallback_logged:
+        if self.ahead is None:
+          reason = "unavailable"
+        elif self.ahead.off() is not None:
+          reason = f"disabled: {self.ahead.off()}"
+        elif getattr(self.ahead, "timing", None) is None:
+          reason = "calibrating camera row timing"
+        else:
+          reason = "waiting for its first verified published frame"
         self._log.warning(
-          "xnor-jetlink-v2: early frame preload unavailable; using one-frame CTM pipeline fallback"
+          "xnor-jetlink-v2: early frame preload %s; using one-frame CTM pipeline fallback",
+          reason,
         )
         self._v2_pipeline_fallback_logged = True
 
@@ -356,10 +399,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       beyond QCOM's own work. JetlinkClient's existing 200 ms unanswered-frame
       guard still abandons a genuinely stalled link.
 
-      Each returned boolean describes a post-settle recovery sample. A received
+      Each returned boolean describes a received post-settle recovery reply. A received
       reply is healthy when the server completed within the recovery execution
       envelope and the reply was observed within the bounded latency; a lost
-      inference frame contributes False instead of tearing down recovery.
+      inference frame contributes False instead of tearing down recovery. The
+      joining state separately requires one healthy reply cycle per camera
+      cycle, so an empty result can no longer preserve a final healthy streak.
       Live authority still uses
       V2_HOLD_FRAME_S unchanged after promotion.
       """
@@ -453,11 +498,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._v2_ever_active = False
       self._v2_shadow = None
       self._v2_shadow_frames = 0
-      self._v2_shadow_fresh = 0
-      self._v2_shadow_final_fresh = 0
-      self._v2_shadow_bad_replies = 0
-      self._v2_shadow_consecutive_bad_replies = 0
+      self._v2_shadow_healthy_cycles = 0
+      self._v2_shadow_final_healthy_cycles = 0
+      self._v2_shadow_bad_cycles = 0
+      self._v2_shadow_consecutive_bad_cycles = 0
       self._v2_shadow_ready = False
+      self._v2_promoted_at = 0.0
       super().__init__(*args, **kwargs)
 
     def _run_big(self, bufs, transforms, inputs, after_enqueue):
@@ -478,6 +524,18 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       result = super()._run_big(bufs, transforms, inputs, after_enqueue)
       if self._active is not self._small and not self._loading:
         self._v2_ever_active = True
+        if (self._v2_promoted_at
+            and time.monotonic() - self._v2_promoted_at >= V2_FAILURE_STREAK_RESET_S):
+          previous = self._failures
+          self._failures = 0
+          self._replugged = False
+          self._v2_promoted_at = 0.0
+          if previous:
+            self._log.warning(
+              "xnor-jetlink-v2: recovered authority stable for %.0fs; cleared failure streak %d",
+              V2_FAILURE_STREAK_RESET_S,
+              previous,
+            )
       return result
 
     def _v2_engaged_and_fresh(self) -> bool:
@@ -487,6 +545,24 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         return bool(self._v2_recovery_engaged())
       except Exception:
         return False
+
+    def _close_retired(self, retired, why: str) -> None:
+      """Always close a retired Pixel TCP/UDP session before reconnecting.
+
+      Generic Jetlink can retain a live FunctionFS link after a lag handback.
+      The Pixel adapter creates a new TCP and negotiated UDP session on every
+      connect, so retaining the old one serves no reuse purpose and can leave
+      old receive/session state alive until garbage collection.
+      """
+      try:
+        getattr(retired, "stop_ahead", lambda: None)()
+      except Exception:
+        self._log.exception("xnor-jetlink-v2: stopping retired early preload")
+      self._leave(retired, LEAVING.get(why, why))
+      try:
+        retired.close()
+      except Exception:
+        self._log.exception("xnor-jetlink-v2: closing retired Pixel session")
 
     def _v2_start_shadow(self) -> None:
       if self._v2_shadow is not None or self._joined is None:
@@ -512,32 +588,32 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
 
       self._v2_shadow = shadow
       self._v2_shadow_frames = 0
-      self._v2_shadow_fresh = 0
-      self._v2_shadow_final_fresh = 0
-      self._v2_shadow_bad_replies = 0
-      self._v2_shadow_consecutive_bad_replies = 0
+      self._v2_shadow_healthy_cycles = 0
+      self._v2_shadow_final_healthy_cycles = 0
+      self._v2_shadow_bad_cycles = 0
+      self._v2_shadow_consecutive_bad_cycles = 0
       self._v2_shadow_ready = False
       self._log.warning(
         "xnor-jetlink-v2: CTM session landed; QCOM retains authority while CTM V2 shadow-proves "
-        "(need %d healthy replies in %d post-settle frames, final %d healthy; "
-        "reply<=%.0fms server<=%.0fms; max unhealthy %d total/%d consecutive)",
-        V2_RECOVERY_MIN_FRESH_FRAMES,
+        "(need %d healthy cycles in %d post-settle frames, final %d consecutive; "
+        "reply<=%.0fms server<=%.0fms; max unhealthy cycles %d total/%d consecutive)",
+        V2_RECOVERY_MIN_HEALTHY_CYCLES,
         V2_RECOVERY_WINDOW_FRAMES,
-        V2_RECOVERY_FINAL_FRESH_FRAMES,
+        V2_RECOVERY_FINAL_HEALTHY_CYCLES,
         V2_RECOVERY_REPLY_DEADLINE_S * 1e3,
         V2_RECOVERY_SERVER_MAX_US / 1e3,
-        V2_RECOVERY_MAX_BAD_REPLIES,
-        V2_RECOVERY_MAX_CONSECUTIVE_BAD_REPLIES,
+        V2_RECOVERY_MAX_BAD_CYCLES,
+        V2_RECOVERY_MAX_CONSECUTIVE_BAD_CYCLES,
       )
 
     def _v2_fail_shadow(self, why: str, message: str) -> None:
       shadow, self._v2_shadow = self._v2_shadow, None
       self._v2_shadow_ready = False
       self._v2_shadow_frames = 0
-      self._v2_shadow_fresh = 0
-      self._v2_shadow_final_fresh = 0
-      self._v2_shadow_bad_replies = 0
-      self._v2_shadow_consecutive_bad_replies = 0
+      self._v2_shadow_healthy_cycles = 0
+      self._v2_shadow_final_healthy_cycles = 0
+      self._v2_shadow_bad_cycles = 0
+      self._v2_shadow_consecutive_bad_cycles = 0
       if shadow is None:
         return
       self._log.warning("xnor-jetlink-v2: recovery shadow rejected (%s); QCOM remains authoritative", message)
@@ -561,6 +637,7 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._big = big
       enable_live_ahead(big)
       self._joined_at = time.monotonic()
+      self._v2_promoted_at = self._joined_at
       self._active = big
       self._handovers += 1
       self._loading = not proved
@@ -574,11 +651,11 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       self._rejoin.set()
       self._v2_ever_active = True
       self._log.warning(
-        "xnor-jetlink-v2: recovery proof passed (%d healthy, final %d healthy, %d unhealthy); "
+        "xnor-jetlink-v2: recovery proof passed (%d healthy cycles, final %d consecutive, %d unhealthy); "
         "CTM V2 authority recovered automatically",
-        self._v2_shadow_fresh,
-        self._v2_shadow_final_fresh,
-        self._v2_shadow_bad_replies,
+        self._v2_shadow_healthy_cycles,
+        self._v2_shadow_final_healthy_cycles,
+        self._v2_shadow_bad_cycles,
       )
 
     def _v2_run_shadow(self, bufs, transforms, inputs, after_enqueue):
@@ -625,32 +702,40 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
         # recovery window. Their replies are filtered by frame_id as well.
         return result
 
-      for healthy in reply_health:
-        if healthy:
-          self._v2_shadow_consecutive_bad_replies = 0
-          self._v2_shadow_fresh += 1
-          self._v2_shadow_final_fresh += 1
-        else:
-          self._v2_shadow_final_fresh = 0
-          self._v2_shadow_bad_replies += 1
-          self._v2_shadow_consecutive_bad_replies += 1
+      # Qualify camera cycles, not a cumulative reply count. The old proof did
+      # nothing on a cycle with no reply, so five replies separated by empty
+      # cycles still looked like a final healthy streak. It could promote with
+      # a backlog and then hand back within a second, exactly as the field rlogs
+      # showed. One current request may be in flight; anything more is already
+      # outside the live one-frame pipeline.
+      cycle_healthy = _v2_recovery_cycle_healthy(reply_health, shadow.client.unanswered)
+      if cycle_healthy:
+        self._v2_shadow_consecutive_bad_cycles = 0
+        self._v2_shadow_healthy_cycles += 1
+        self._v2_shadow_final_healthy_cycles += 1
+      else:
+        self._v2_shadow_final_healthy_cycles = 0
+        self._v2_shadow_bad_cycles += 1
+        self._v2_shadow_consecutive_bad_cycles += 1
+        if self._v2_shadow_bad_cycles <= 3 or self._v2_shadow_consecutive_bad_cycles > 2:
+          self._log.warning(
+            "xnor-jetlink-v2: recovery cycle unhealthy replies=%d good=%d backlog=%d "
+            "(bad=%d consecutive=%d)",
+            len(reply_health),
+            sum(reply_health),
+            shadow.client.unanswered,
+            self._v2_shadow_bad_cycles,
+            self._v2_shadow_consecutive_bad_cycles,
+          )
 
       post_settle_frames = self._v2_shadow_frames - SETTLING_FRAMES
       recovery_status, recovery_reason = _v2_recovery_status(
         post_settle_frames,
-        self._v2_shadow_fresh,
-        self._v2_shadow_final_fresh,
-        self._v2_shadow_bad_replies,
-        self._v2_shadow_consecutive_bad_replies,
+        self._v2_shadow_healthy_cycles,
+        self._v2_shadow_final_healthy_cycles,
+        self._v2_shadow_bad_cycles,
+        self._v2_shadow_consecutive_bad_cycles,
       )
-      if recovery_status == "promote" and shadow.client.unanswered > 1:
-        # Do not switch with a remote backlog. One current request may still be
-        # in flight; prepare() will drain it before the first authoritative send.
-        if post_settle_frames >= V2_RECOVERY_WINDOW_FRAMES:
-          recovery_status = "reject"
-          recovery_reason = f"recovery reply backlog ({shadow.client.unanswered} unanswered)"
-        else:
-          recovery_status = "wait"
       if recovery_status == "reject":
         self._v2_fail_shadow(BEHIND, recovery_reason or "recovery proof rejected")
       elif recovery_status == "promote":

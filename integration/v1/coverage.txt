@@ -28,9 +28,9 @@
 28 Host | LS2 requires three complete recurrent pairs with matching shapes, CTM queued graph checks | Confirm actual Pixel manifest, APK, Tensor G6 NPU and runtime telemetry
 29 Host | Packed input layout, transforms and single-use warp | Compare camera timing and actions against captured tensors
 30 Host | Recorded UDP and TCP selection | Test actual tether, retry, batched sends and USB role switching
-31 Host | Packed warp abort, reuse and single dispatch | Test peer loss during each phase and qualify preload separately
+31 Host | Packed warp abort, reuse, single dispatch and pipeline fallback until preload calibration supplies a frame | Test peer loss during each phase and qualify preload separately
 32 Host | Both pipeline loops exercised at lag and hold boundaries | Exercise real delayed packets and queue saturation
-33 Host | CTM recovery boundary cases | Test asynchronous backlog, loss and promotion on a device
+33 Host | CTM recovery healthy-cycle, empty-cycle, backlog, failure-streak reset and fresh-session boundary cases | Test asynchronous loss and promotion on a device
 34 Host | Simulated initial synchronous LS2 reply followed by 64 pipelined cycles | Reproduce actual headroom and no-frames timing on G6
 35 Host | CPU state reset and same-frame local fallback on delayed, future, missing, invalid, disconnected and warp cases | Verify QCOM zero-copy mapping, preload and fallback deadline
 36 Host | Short, mixed, incomplete and fifth-frame synthetic failures | Run real 64-frame comparisons for each engine
