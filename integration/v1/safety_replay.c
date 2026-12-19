@@ -45,6 +45,42 @@ static void test_steer(int speed_mm, int angle, int previous, bool expected) {
   assert(allowed == expected && safety_states_equal());
 }
 
+// Host-only counterfactual. No data leaves libsafety. Speeds are mm/s,
+// angles are in tenths of a degree. No state from an earlier run is reused.
+static void test_reentry_sequence(int sign, bool measured_restart) {
+  reset_mode(16 | 64 | 1);
+  CANPacket_t carrier = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
+  const int speed[] = {7419, 7453, 7483, 7500};
+  const int measured[] = {54, 53, 53, 52};
+  const int request[] = {1, 1, 0, 0};
+  timer_cnt = 0U;
+  assert(!safety_tx_hook(&carrier));
+  for (int i=0; i<4; ++i) {
+    timer_cnt += 20000U;
+    SAFETY_SET(vehicle_speed.min, speed[i]);
+    SAFETY_SET(vehicle_speed.max, speed[i]);
+    SAFETY_SET(angle_meas.values[0], sign*measured[i]);
+    SAFETY_SET(controls_allowed, i!=0);
+    int angle = sign*request[i];
+    if (measured_restart && i==1) {
+      angle = safety.angle_meas.values[0];
+    } else if (measured_restart && i>1) {
+      const double v = speed[i]/1000.;
+      const double vm = (3.+9.81*.06)*15.*2.96*(1.+.0005666493436310427*v*v)*180./(M_PI*v*v);
+      const int step = (int)floor(10.*fmin(5.,.02*vm));
+      const int previous = safety.desired_angle_last;
+      angle = safety_clamp_int(angle,previous-step,previous+step);
+    }
+    const unsigned raw = (unsigned)(16384 + angle);
+    CANPacket_t packet = {.addr=0x488, .data_len_code=4, .data={raw>>8,raw&255U,0x40U+i}};
+    packet.data[3] = (uint8_t)(0x88U+4U+packet.data[0]+packet.data[1]+packet.data[2]);
+    assert(!safety_tx_hook(&packet));
+    assert(safety.hybrid_steer_sample == (measured_restart && i>0));
+    assert(safety_states_equal() && !safety_redundancy_fault);
+  }
+  if (measured_restart) assert(safety.desired_angle_last==0);
+}
+
 static void test_aeb(uint16_t mode, unsigned address) {
   reset_mode(mode);
   CANPacket_t packet = {.addr=address, .bus=2, .data_len_code=8, .data={[2]=1}};
@@ -137,6 +173,11 @@ static void test_handover(void) {
 
 int main(void) {
   test_handover();
+  for (int sign=-1; sign<=1; sign+=2) {
+    test_reentry_sequence(sign, false);
+    test_reentry_sequence(sign, true);
+  }
+  puts("Continuous mirrored historical restart and rejected original sequence passed");
   test_extension_isolation();
   test_carrier();
   for (int i=0; i<=200; ++i) {

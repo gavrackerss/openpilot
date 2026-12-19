@@ -33,3 +33,12 @@ custom=[path for path in removed if any(k in path.lower() for k in ('tesla','xno
 print('Historical paths absent by original name, review required',len(custom))
 for path in custom:
   print('Review path',path)
+
+# This is a triage list. An association does not imply equivalent coverage.
+inventory={}
+for line in Path(__file__).with_name('legacy_paths.txt').read_text().splitlines():
+  checks,path=line.split()
+  assert path not in inventory and all(1<=int(check)<=50 for check in checks.split(','))
+  inventory[path]=checks
+assert set(custom)==set(inventory),sorted(set(custom)^set(inventory))
+print('All',len(custom),'flagged historical test/tool paths linked to acceptance checks')

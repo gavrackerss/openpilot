@@ -443,6 +443,11 @@ def reference(args) -> int:
   # the reference must not guess which state_<q>/next_state_<q> tensors exist.
   spec = spec_from_onnx(str(onnx), frame_skip=link_spec.frame_skip,
                         sha256=digest, nbytes=onnx.stat().st_size)
+  from openpilot.jetlink_frame_audit import validate_ls2_states
+  validate_ls2_states(spec)
+  validate_ls2_states(link_spec)
+  if spec.state_pairs != link_spec.state_pairs or any(tuple(spec.input_shapes[k]) != tuple(link_spec.input_shapes[k]) for k in spec.state_pairs):
+    raise SystemExit("Recurrent queues differ between the LS2 ONNX and Pixel metadata")
   if spec.output_slices != link_spec.output_slices:
     raise SystemExit("LS2 ONNX output_slices do not match the Pixel engine spec")
   if spec.model_hw != link_spec.model_hw:

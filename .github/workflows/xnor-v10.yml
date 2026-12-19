@@ -126,11 +126,18 @@ jobs:
             curl --fail --retry 3 --silent --show-error "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/ec7542d78eabc185aec52601c7b0b1b22ad0b5e7/docs/driving_models_v$version.json" -o "$RUNNER_TEMP/$version.json"
           done
           .venv/bin/python integration/v1/catalogue_checks.py "$RUNNER_TEMP/17.json" "$RUNNER_TEMP/23.json"
-      - name: Verify real OPM10V3 bundle in temporary storage
+      - name: Verify real OPM10V3 and TSFDOM bundles in temporary storage
         timeout-minutes: 5
         run: |
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
-          .venv/bin/python integration/v1/bundle_download.py "$RUNNER_TEMP/23.json"
+          for model in OPM10V3 TSFDOM; do
+            .venv/bin/python integration/v1/bundle_download.py "$RUNNER_TEMP/23.json" "$model"
+          done
+      - name: Report release status independently from offline coverage
+        if: always()
+        run: |
+          python3 integration/v1/check_register.py --release > "$RUNNER_TEMP/release.txt" 2>&1 || echo "::warning::Release blocked. See the acceptance register."
+          cat "$RUNNER_TEMP/release.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Static checks on integrated files
         if: always()
         run: |

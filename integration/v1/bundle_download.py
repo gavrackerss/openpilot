@@ -11,8 +11,12 @@ from openpilot.sunnypilot.models.fetcher import ModelParser
 from openpilot.sunnypilot.models.helpers import _bundle_integrity_issues
 from openpilot.common.file_chunker import get_chunk_name, get_manifest_path, open_file_chunked
 
+from openpilot.sunnypilot.models.native_envelope import inspect_envelope
+
+target=sys.argv[2]
+assert target in ('OPM10V3','TSFDOM')
 item, = [b for b in json.loads(Path(sys.argv[1]).read_text())['bundles']
-         if b['short_name']=='OPM10V3' and b['is_big'] is False and b['is_20hz'] is True]
+         if b['short_name']==target and b['is_big'] is False and b['is_20hz'] is True]
 bundle = ModelParser._parse_bundle(item)
 with tempfile.TemporaryDirectory() as tmp, patch('openpilot.sunnypilot.models.helpers.model_root',return_value=tmp):
   root = Path(tmp)
@@ -43,9 +47,16 @@ with tempfile.TemporaryDirectory() as tmp, patch('openpilot.sunnypilot.models.he
         Path(get_manifest_path(root/name)).write_text(str(count))
       with open_file_chunked(root/name) as f:
         assert hashlib.file_digest(f,'sha256').hexdigest()==artifact.downloadUri.sha256, name
+      with open_file_chunked(root/name) as stream:
+        magic=stream.peek(2)[:2]
+        if magic.startswith(b'\x80'):
+          assert 2<=magic[1]<=5
+          print(target,'plain pickle protocol',magic[1])
+        else:
+          print(target,'native envelope',inspect_envelope(stream))
       print('Verified',name,count,'chunks',flush=True)
   issues=_bundle_integrity_issues(bundle)
   assert not issues, issues
   (root/part).unlink()
   assert _bundle_integrity_issues(bundle)
-  print('Real OPM10V3 download, assembled hashes and missing-file rejection passed')
+  print(target,'download, assembled hashes and missing-file rejection passed')
