@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2063 @@
+@@ -1,81 +1,1990 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -212,6 +212,8 @@
 +    # HW1/HW2/HW3, never when importing opendbc's native safety test package.
 +    from opendbc.car.tesla.legacy_modules.LONG_module import LongController
 +    self.params = Params()
++    self._vtb = self.params.get_bool("XnorTeslaVirtualTorqueBlending")
++    self._hybrid_owned_last = False
 +    self._long_module = LongController()
 +    self._cached_autopilot_disabled = False
 +    # Hybrid mode is latched at CarController startup. UI changes apply next drive/restart so
@@ -349,7 +351,6 @@
 +    self._virtual_turn_prev = 0
 +    self._virtual_turn_last_send_frame = -100000
 +    self._hud_prev_enabled = False
-+    self._telemetry_prev_active = False
 +
 +    self._roadworks_main_pulls_ms: list[int] = []
 +    self._roadworks_toggle_latch_until_ms = 0
@@ -846,52 +847,6 @@
 +
 +
 +
-+  def _ic_lane_model_state(self, CS) -> tuple[float, bool, bool, float, float, float, float, float, int, int]:
-+    """Unity modelV2 -> legacy IC virtual/fused lane mapping."""
-+    lane_width_m = 4.0
-+    lane_range_m = 50.0
-+    left_visible = False
-+    right_visible = False
-+    left_quality = 0
-+    right_quality = 0
-+    c0 = c1 = c2 = c3 = 0.0
-+
-+    model = getattr(CS, "ic_model_data", None)
-+    if not isinstance(model, dict):
-+      return lane_width_m, left_visible, right_visible, lane_range_m, c0, c1, c2, c3, left_quality, right_quality
-+
-+    try:
-+      probs = tuple(float(v) for v in model.get("lane_probs", ()))
-+      if len(probs) >= 4:
-+        # Unity HUD_module: inner lines determine visibility; outer lines provide quality/ALC availability.
-+        left_visible = probs[1] > 0.45
-+        right_visible = probs[2] > 0.45
-+        left_quality = 1 if probs[0] > 0.25 else 0
-+        right_quality = 1 if probs[3] > 0.25 else 0
-+
-+      x = np.asarray(model.get("position_x", ()), dtype=float)
-+      y = np.asarray(model.get("position_y", ()), dtype=float)
-+      n = min(int(x.size), int(y.size))
-+      if n >= 4:
-+        x = x[:n]
-+        y = y[:n]
-+        valid = np.isfinite(x) & np.isfinite(y) & (x >= 0.0) & (x <= 100.0)
-+        x_fit = x[valid]
-+        y_fit = y[valid]
-+        if x_fit.size >= 4:
-+          coefs = np.polyfit(x_fit, y_fit, 3)
-+          # Unity IC_LANE_SCALE = 0.5, so the rendered path coefficients are scaled 2x.
-+          # Unity also intentionally suppresses C1 for the IC representation.
-+          scale = 2.0
-+          c0 = float(np.clip(coefs[3], -3.5, 3.5))
-+          c1 = 0.0
-+          c2 = float(np.clip(coefs[1] * scale * scale, -0.0025, 0.0025))
-+          c3 = float(np.clip(coefs[0] * scale * scale * scale, -0.00003, 0.00003))
-+    except (TypeError, ValueError, np.linalg.LinAlgError):
-+      pass
-+
-+    return lane_width_m, left_visible, right_visible, lane_range_m, c0, c1, c2, c3, left_quality, right_quality
-+
 +  def _hud_alca_state(self, CS) -> int:
 +    # Native AP1/MCU1 blue-lane captures do not require the Unity 6/7/8 lane-availability
 +    # states. Keep the normal no-ALC state unless an actual OP lane change is in progress.
@@ -972,59 +927,24 @@
 +    self._hud_prev_enabled = op_enabled
 +
 +
-+  def _telemetry_alca_state(self, CS) -> int:
-+    turn = int(getattr(CS, "alca_direction", 0) or 0)
-+    if bool(getattr(CS, "alca_pre_engage", False) or getattr(CS, "alca_engaged", False)) and turn in (1, 2):
-+      return turn
-+    return 0
-+
-+  def _process_lane_telemetry(self, CC, CS, can_sends) -> None:
-+    """Native-parity IC lane overlay while OP is enabled.
-+
-+    Dashcam/native-Autosteer captures on this car show blue lanes with DAS_autopilotState
-+    transitioning 2->3, no DAS_telemetry (0x3A9), and DAS_lanes (0x239) switching both
-+    LineUsage fields to FUSED with both Fork fields cleared. Submit only a bus-0 overlay
-+    payload; panda merges it onto the genuine AP 0x239 so stock timing and the rolling
-+    counter remain authoritative.
-+    """
-+    op_enabled = bool(getattr(CC, "enabled", False) or getattr(CC, "latActive", False))
-+    stock_ap_enabled = bool(getattr(CS, "autopilot_enabled", False))
-+    lane_active = bool(op_enabled and not stock_ap_enabled)
-+
-+    if not lane_active or (self.frame % 10 != 0):
-+      self._telemetry_prev_active = lane_active
-+      return
-+
-+    (lane_width_m, left_visible, right_visible, lane_range_m,
-+     c0, c1, c2, c3, left_quality, right_quality) = self._ic_lane_model_state(CS)
-+
-+    alca_active = bool(getattr(CS, "alca_engaged", False))
-+    lane_left_visible = bool(left_visible or alca_active)
-+    lane_right_visible = bool(right_visible or alca_active)
-+
-+    # Counter is only a non-zero placeholder for the capture guard. Panda replaces the
-+    # high-nibble counter with the genuine AP 0x239 counter on the forwarded frame.
-+    can_sends.append(self._body_controls_can.create_lane_message(
-+      lane_width_m,
-+      lane_left_visible,
-+      lane_right_visible,
-+      lane_range_m,
-+      c0,
-+      c1,
-+      c2,
-+      c3,
-+      left_quality,
-+      right_quality,
-+      int(CANBUS.party),
-+      1,
-+    ))
-+
-+    self._telemetry_prev_active = True
-+
 +  def _hud_hands_on(self, CS) -> int:
 +    return 0
 +
 +
++
++  def _blend_target(self, CS, target):
++    # No synthetic lane-change nudge, accumulated bias or change to HSO.
++    if not self._vtb:
++      return target
++    from opendbc.car.tesla.values import STEER_THRESHOLD
++    measured = float(CS.out.steeringAngleDeg)
++    torque = getattr(CS, "physical_steer_torque", math.nan)
++    if not math.isfinite(torque) or not math.isfinite(target):
++      return measured
++    delta = target - measured
++    if delta * torque >= 0.:
++      return target
++    return measured + delta * max(0., 1. - abs(torque) / STEER_THRESHOLD)
 +
 +  def _lane_positioned_target_angle(self, desired_angle_deg: float, current_angle_deg: float, v_ego: float) -> float:
 +    desired_angle_deg = float(desired_angle_deg)
@@ -1651,7 +1571,6 @@
 +      self._process_stalk_actions(CS, can_sends)
 +      self._process_body_controls(CS, can_sends)
 +      self._process_hud_status(CC, CS, can_sends, human_control)
-+      self._process_lane_telemetry(CC, CS, can_sends)
 +      self._speed_limit_sync(CC, CS, can_sends)
 +    else:
 +      # V219: restore the original (3) OP ALC comfort-tap hold when actual
@@ -1911,6 +1830,12 @@
 +                       f'error={eac_error_raw} hands={hands_on_level} blocked={int(blocked_alc)}')
 +      self._v211_alc_last_notice_frame = int(self.frame)
 +    self._v211_alc_route = alc_route
++    # Remember every veto, even if it lasts only one 100 Hz cycle.
++    hybrid_owned = bool(hybrid_native_ap and lat_active and not native_ap_lateral_active and
++                        not (native_alc_owns_steer or native_alc_handback or blocked_alc or
++                             self._hybrid_coop_rearm or self._hybrid_coop_failed))
++    if hybrid_native_ap and not hybrid_owned:
++      self._hybrid_owned_last = False
 +    # Steering (50Hz)
      if self.frame % 2 == 0:
 -      # Angular rate limit based on speed
@@ -1919,7 +1844,9 @@
 -      if isinstance(self.tesla_can, TeslaCANRaven):
 -        cntr = (self.frame // 2) % 16
 -        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
-+      if ((not lat_active) or human_control_blocks_lateral or steer_inhibit or
++      restart = hybrid_owned and not self._hybrid_owned_last
++      self._hybrid_owned_last = hybrid_owned
++      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
 +          native_alc_owns_steer or native_alc_handback or blocked_alc or
 +          (int(self.frame) < int(self._steer_warmup_until_frame)) or
 +          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
@@ -1957,7 +1884,7 @@
 +          float(getattr(CS.out, "vEgoRaw", CS.out.vEgo)),
 +        )
 +        apply_angle = float(apply_steer_angle_limits_vm(
-+          float(desired_angle),
++          self._blend_target(CS, float(desired_angle)),
 +          float(self.apply_angle_last),
 +          float(getattr(CS.out, "vEgoRaw", CS.out.vEgo)),
 +          float(CS.out.steeringAngleDeg),
@@ -1974,7 +1901,7 @@
 +        # direct TX, then substitutes it onto the next genuine native-AP 0x488 while preserving
 +        # native cadence/counter. Use a fixed non-zero template counter because panda discards it;
 +        # this avoids the overlay cache's zero-counter guard dropping every 16th template.
-+        if ((not hybrid_native_ap) or lat_active) and not (native_alc_owns_steer or native_alc_handback or blocked_alc):
++        if ((not hybrid_native_ap) or hybrid_owned) and not (native_alc_owns_steer or native_alc_handback or blocked_alc):
 +          template_counter = 1 if hybrid_native_ap else counter
 +          can_sends.append(
 +            self.tesla_can.create_steering_control(template_counter, self.apply_angle_last, lat_active)
@@ -2251,7 +2178,7 @@
      self.can_define = CANDefine(DBC[CP.carFingerprint][Bus.party])
  
      if self.CP.carFingerprint in LEGACY_CARS:
-@@ -35,7 +128,985 @@
+@@ -35,7 +128,973 @@
      self.cruise_enabled_prev = False
  
      self.hands_on_level = 0
@@ -2364,7 +2291,7 @@
 +    self.blinker_controller = BLNKController()
 +    self.alca_controller = ALCController()
 +    self.hso_controller = HSOController()
-+    self.ic_model_data = None
++    self.physical_steer_torque = math.nan
 +    self._alc_plan_services = [s for s in ("modelV2", "lateralPlan") if s in messaging.SERVICE_LIST]
 +    self._alc_sm = messaging.SubMaster(self._alc_plan_services, ignore_avg_freq=True) if self._alc_plan_services else None
 +    self._vego_nan_logged = False
@@ -2453,22 +2380,10 @@
 +  def _update_alc_state_from_plan(self, enabled: bool) -> None:
 +    # CarState is the SOLE ALC state owner. Do not use a second modelV2 socket in
 +    # CarInterface: a 100Hz empty poll can otherwise erase a valid 20Hz model phase.
-+    # 0.11.1 also retained the last good modelV2 lane/path sample for the IC lane
-+    # overlay; preserve that behaviour from this same subscriber.
 +    plan_msg = None
 +    if self._alc_sm is not None:
 +      try:
 +        self._alc_sm.update(0)
-+        if "modelV2" in self._alc_plan_services and self._alc_sm.updated["modelV2"]:
-+          model_v2 = self._alc_sm["modelV2"]
-+          try:
-+            self.ic_model_data = {
-+              "lane_probs": tuple(float(v) for v in model_v2.laneLineProbs),
-+              "position_x": tuple(float(v) for v in model_v2.position.x),
-+              "position_y": tuple(float(v) for v in model_v2.position.y),
-+            }
-+          except Exception:
-+            pass
 +        for service in ("modelV2", "lateralPlan"):
 +          if service in self._alc_plan_services and self._alc_sm.updated[service]:
 +            plan_msg = self._alc_sm[service]
@@ -3237,7 +3152,7 @@
  
    def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
      autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
-@@ -46,6 +1117,7 @@
+@@ -46,6 +1105,7 @@
      self.autopark_prev = autopark_now
      self.cruise_enabled_prev = cruise_enabled
  
@@ -3245,7 +3160,7 @@
    def update(self, can_parsers) -> structs.CarState:
      if self.CP.carFingerprint in LEGACY_CARS:
        return self.update_legacy(can_parsers)
-@@ -56,17 +1128,52 @@
+@@ -56,20 +1116,56 @@
  
      # Vehicle speed
      ret.vEgoRaw = cp_party.vl["DI_speed"]["DI_vehicleSpeed"] * CV.KPH_TO_MS
@@ -3299,7 +3214,11 @@
      ret.steeringAngleDeg = -epas_status["EPAS3S_internalSAS"]
      ret.steeringRateDeg = -cp_ap_party.vl["SCCM_steeringAngleSensor"]["SCCM_steeringAngleSpeed"]
      ret.steeringTorque = -epas_status["EPAS3S_torsionBarTorque"]
-@@ -77,30 +1184,149 @@
++    self.physical_steer_torque = float(ret.steeringTorque)  # before synthetic ALC nudge
+ 
+     # stock handsOnLevel uses >0.5 for 0.25s, but is too slow
+     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)
+@@ -77,30 +1173,149 @@
      eac_status = self.can_define.dv["EPAS3S_sysStatus"]["EPAS3S_eacStatus"].get(int(epas_status["EPAS3S_eacStatus"]), None)
      ret.steerFaultPermanent = eac_status == "EAC_FAULT"
      ret.steerFaultTemporary = eac_status == "EAC_INHIBITED"
@@ -3461,7 +3380,7 @@
  
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_define.dv["DI_systemStatus"]["DI_gear"].get(int(cp_party.vl["DI_systemStatus"]["DI_gear"]), "DI_GEAR_INVALID")]
-@@ -109,8 +1335,18 @@
+@@ -109,8 +1324,18 @@
      ret.doorOpen = cp_party.vl["UI_warning"]["anyDoorOpen"] == 1
  
      # Blinkers
@@ -3482,7 +3401,7 @@
  
      # Seatbelt
      ret.seatbeltUnlatched = cp_party.vl["UI_warning"]["buckleStatus"] != 1
-@@ -119,23 +1355,154 @@
+@@ -119,23 +1344,154 @@
      ret.leftBlindspot = cp_ap_party.vl["DAS_status"]["DAS_blindSpotRearLeft"] != 0
      ret.rightBlindspot = cp_ap_party.vl["DAS_status"]["DAS_blindSpotRearRight"] != 0
  
@@ -3640,7 +3559,7 @@
  
    def update_legacy(self, can_parsers) -> structs.CarState:
      cp_party = can_parsers[Bus.party]
-@@ -147,12 +1514,44 @@
+@@ -147,12 +1503,44 @@
  
      # Vehicle speed
      ret.vEgoRaw = cp_chassis.vl["ESP_B"]["ESP_vehicleSpeed"] * CV.KPH_TO_MS
@@ -3686,7 +3605,7 @@
      ret.brakePressed = cp_chassis.vl["BrakeMessage"]["driverBrakeStatus"] == 2
  
      # Steering wheel
-@@ -161,6 +1560,9 @@
+@@ -161,39 +1549,127 @@
      else:
        epas_status = cp_chassis.vl["EPAS_sysStatus"]
      self.hands_on_level = epas_status["EPAS_handsOnLevel"]
@@ -3696,7 +3615,9 @@
      ret.steeringAngleDeg = -epas_status["EPAS_internalSAS"]
      ret.steeringRateDeg = -cp_chassis.vl["STW_ANGLHP_STAT"]["StW_AnglHP_Spd"]
      ret.steeringTorque = -epas_status["EPAS_torsionBarTorque"]
-@@ -169,31 +1571,115 @@
++    self.physical_steer_torque = float(ret.steeringTorque)  # before synthetic ALC nudge
+ 
+     # stock handsOnLevel uses >0.5 for 0.25s, but is too slow
      ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)
  
      eac_status = self.can_defines["EPAS_sysStatus"]["EPAS_eacStatus"].get(int(epas_status["EPAS_eacStatus"]), None)
@@ -3823,7 +3744,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_defines["DI_torque2"]["DI_gear"].get(int(cp_chassis.vl["DI_torque2"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -202,12 +1688,17 @@
+@@ -202,12 +1678,17 @@
      ret.doorOpen = any((self.can_defines["GTW_carState"][door].get(int(cp_chassis.vl["GTW_carState"][door]), "OPEN") == "OPEN") for door in DOORS)
  
      # Blinkers
@@ -3847,7 +3768,7 @@
  
      # Seatbelt
      if self.CP.flags & TeslaLegacyParams.NO_SDM1:
-@@ -215,34 +1706,188 @@
+@@ -215,34 +1696,188 @@
      else:
        ret.seatbeltUnlatched = cp_chassis.vl["SDM1"]["SDM_bcklDrivStatus"] != 1
  
@@ -4183,7 +4104,7 @@
  
  
  class TeslaCAN:
-@@ -48,6 +103,80 @@
+@@ -48,6 +103,43 @@
      return self.packer.make_can_msg("APS_eacMonitor", CANBUS.party, values)
  
  
@@ -4222,43 +4143,6 @@
 +    }
 +    return self.packer.make_can_msg("DAS_bodyControls", int(bus), values)
 +
-+
-+
-+  def create_lane_message(self, lane_width_m: float, left_lane_visible: bool, right_lane_visible: bool,
-+                          lane_range_m: float, c0: float, c1: float, c2: float, c3: float,
-+                          left_fork: int, right_fork: int, bus: int, counter: int):
-+    values = {
-+      "DAS_leftLaneExists": int(bool(left_lane_visible)),
-+      "DAS_rightLaneExists": int(bool(right_lane_visible)),
-+      "DAS_virtualLaneWidth": float(lane_width_m),
-+      "DAS_virtualLaneViewRange": float(lane_range_m),
-+      "DAS_virtualLaneC0": float(c0),
-+      "DAS_virtualLaneC1": float(c1),
-+      "DAS_virtualLaneC2": float(c2),
-+      "DAS_virtualLaneC3": float(c3),
-+      "DAS_leftLineUsage": 2 if bool(left_lane_visible) else 0,
-+      "DAS_rightLineUsage": 2 if bool(right_lane_visible) else 0,
-+      "DAS_leftFork": int(left_fork),
-+      "DAS_rightFork": int(right_fork),
-+      "DAS_lanesCounter": int(counter) % 16,
-+    }
-+    return self.packer.make_can_msg("DAS_lanes", int(bus), values)
-+
-+  def create_telemetry_road_info(self, left_lane_visible: bool, right_lane_visible: bool,
-+                                 left_lane_color: int, right_lane_color: int,
-+                                 alca_state: int, bus: int):
-+    values = {
-+      "DAS_telemetryMultiplexer": 0,
-+      "DAS_telLeftLaneType": 3 if bool(left_lane_visible) else 7,   # dashed / unknown
-+      "DAS_telRightLaneType": 3 if bool(right_lane_visible) else 7,  # dashed / unknown
-+      "DAS_telLeftMarkerQuality": 3 if bool(left_lane_visible) else 0,
-+      "DAS_telRightMarkerQuality": 3 if bool(right_lane_visible) else 0,
-+      "DAS_telLeftMarkerColor": int(left_lane_color) if bool(left_lane_visible) else 0,
-+      "DAS_telRightMarkerColor": int(right_lane_color) if bool(right_lane_visible) else 0,
-+      "DAS_telLeftLaneCrossing": 1 if int(alca_state) == 1 else 0,
-+      "DAS_telRightLaneCrossing": 1 if int(alca_state) == 2 else 0,
-+    }
-+    return self.packer.make_can_msg("DAS_telemetry", int(bus), values)
 +
 +
  def tesla_checksum(address: int, sig, d: bytearray) -> int:
@@ -5173,7 +5057,276 @@
      lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
 --- a/openpilot/selfdrive/controls/lib/longitudinal_planner.py
 +++ b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
-@@ -80,13 +80,14 @@
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python3
++import math
+ import numpy as np
+ 
+ import openpilot.cereal.messaging as messaging
+@@ -23,6 +24,254 @@
+ CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+ 
+ 
++_LOW_SPEED_TURN_MIN_EGO_MS = 3.0
++_LOW_SPEED_TURN_MAX_EGO_MS = 18.0
++_LOW_SPEED_TURN_MAX_LOOKAHEAD_M = 55.0
++_LOW_SPEED_TURN_MIN_LOOKAHEAD_M = 2.5
++_LOW_SPEED_TURN_LOOKAHEAD_S = 4.5
++_LOW_SPEED_TURN_MIN_STEER_DEG = 38.0
++_LOW_SPEED_TURN_MIN_YAW_RAD = math.radians(12.0)
++_LOW_SPEED_TURN_CONFIRM_FRAMES = 3
++_LOW_SPEED_TURN_RELEASE_FRAMES = 8
++_LOW_SPEED_TURN_MIN_TARGET_MS = 3.5
++_LOW_SPEED_TURN_MAX_DECEL_MS2 = -2.4
++_LOW_SPEED_TURN_MAX_ACCEL_MS2 = 0.35
++# Match the restored 0.11.1 legacy Tesla VM lateral-jerk envelope (~3.6 m/s^3).
++_LOW_SPEED_TURN_VM_JERK_MS3 = 3.6
++# Do not let a short curvature-gradient spike drag the whole corner target far
++# below the sustained-radius speed. Jerk may trim, not dominate, the target.
++_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS = 2.5 * CV.MPH_TO_MS
++# A single tighter model sample is retained only as a looser hard backstop.
++_LOW_SPEED_TURN_PEAK_BACKSTOP_LAT_ACCEL_MS2 = 2.35
++
++
++class XnorLowSpeedSharpTurnGuard:
++  """Predictively constrain low-speed sharp turns from the model's future path.
++
++  The guard is intentionally deterministic and bounded. It does not try to
++  classify junctions or traffic controls; it only acts when the model itself
++  predicts a sustained, high-curvature path with a meaningful heading change.
++  """
++
++  def __init__(self, CP):
++    self.CP = CP
++    self.active = False
++    self.confirm_frames = 0
++    self.release_frames = 0
++    self.target_speed = 0.0
++    self.turn_distance = 0.0
++    self.peak_curvature = 0.0
++    self.raw_peak_curvature = 0.0
++    self.required_steer_deg = 0.0
++    self.yaw_excursion_rad = 0.0
++    self.curvature_gradient = 0.0
++    self.guard_accel = 0.0
++    self.reason = "idle"
++
++  def _clear(self):
++    self.active = False
++    self.confirm_frames = 0
++    self.release_frames = 0
++    self.target_speed = 0.0
++    self.turn_distance = 0.0
++    self.peak_curvature = 0.0
++    self.raw_peak_curvature = 0.0
++    self.required_steer_deg = 0.0
++    self.yaw_excursion_rad = 0.0
++    self.curvature_gradient = 0.0
++    self.guard_accel = 0.0
++    self.reason = "idle"
++
++  def _geometry(self, model_msg, v_ego):
++    if (len(model_msg.position.x) != ModelConstants.IDX_N
++        or len(model_msg.position.y) != ModelConstants.IDX_N
++        or len(model_msg.orientation.z) != ModelConstants.IDX_N):
++      return None
++
++    x = np.asarray(model_msg.position.x, dtype=float)
++    y = np.asarray(model_msg.position.y, dtype=float)
++    yaw = np.unwrap(np.asarray(model_msg.orientation.z, dtype=float))
++    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y)) and np.all(np.isfinite(yaw))):
++      return None
++
++    dx = np.diff(x)
++    dy = np.diff(y)
++    ds = np.hypot(dx, dy)
++    if len(ds) < 3:
++      return None
++
++    s = np.concatenate(([0.0], np.cumsum(ds)))
++    s_mid = s[:-1] + 0.5 * ds
++    dyaw = np.diff(yaw)
++    # orientation.z is already unwrapped above; keep a final wrap guard for
++    # pathological +/-pi crossings in a model output.
++    dyaw = (dyaw + math.pi) % (2.0 * math.pi) - math.pi
++    kappa = np.abs(dyaw) / np.maximum(ds, 0.35)
++
++    # Reject one-segment noise. A real bend persists across adjacent model
++    # samples, while a single yaw spike should not create a braking request.
++    kappa_smooth = np.copy(kappa)
++    for i in range(1, len(kappa) - 1):
++      kappa_smooth[i] = float(np.median(kappa[i - 1:i + 2]))
++
++    lookahead_m = min(
++      float(_LOW_SPEED_TURN_MAX_LOOKAHEAD_M),
++      max(18.0, float(v_ego) * float(_LOW_SPEED_TURN_LOOKAHEAD_S) + 4.0),
++    )
++    valid = (
++      (ds >= 0.35)
++      & (s_mid >= float(_LOW_SPEED_TURN_MIN_LOOKAHEAD_M))
++      & (s_mid <= float(lookahead_m))
++    )
++    idxs = np.flatnonzero(valid)
++    if len(idxs) < 3:
++      return None
++
++    peak_idx = int(idxs[np.argmax(kappa_smooth[idxs])])
++    raw_peak_kappa = float(kappa_smooth[peak_idx])
++    if raw_peak_kappa <= 1e-4:
++      return None
++
++    # Use sustained curvature for the actual speed target. The previous version
++    # sized the entire manoeuvre around one tightest sample, which was effective
++    # but over-conservative when the model briefly pinched the path at the apex.
++    # The 85th percentile still tracks genuinely tight turns while ignoring a
++    # lone high-curvature outlier.
++    sustained_kappa = float(np.percentile(kappa_smooth[idxs], 85.0))
++    peak_kappa = max(1e-4, min(raw_peak_kappa, sustained_kappa))
++
++    steer_ratio = max(0.1, float(getattr(self.CP, "steerRatio", 15.0) or 15.0))
++    wheelbase = max(0.1, float(getattr(self.CP, "wheelbase", 2.96) or 2.96))
++    required_steer_deg = math.degrees(math.atan(wheelbase * peak_kappa)) * steer_ratio
++
++    point_mask = s <= float(lookahead_m)
++    if not np.any(point_mask):
++      return None
++    yaw_excursion = float(np.max(np.abs(yaw[point_mask] - yaw[0])))
++
++    if (required_steer_deg < float(_LOW_SPEED_TURN_MIN_STEER_DEG)
++        or yaw_excursion < float(_LOW_SPEED_TURN_MIN_YAW_RAD)):
++      return None
++
++    min_kappa_for_steer = math.tan(
++      math.radians(float(_LOW_SPEED_TURN_MIN_STEER_DEG) / steer_ratio)
++    ) / wheelbase
++    entry_kappa = max(float(min_kappa_for_steer), 0.65 * peak_kappa)
++    entry_idxs = idxs[kappa_smooth[idxs] >= entry_kappa]
++    turn_distance = float(s_mid[int(entry_idxs[0])]) if len(entry_idxs) else float(s_mid[peak_idx])
++
++    # Approximate spatial curvature gradient. Combined with the restored 0.11.1
++    # lateral-jerk envelope this produces a speed ceiling for abrupt turn-in,
++    # not just a constant-radius lateral-acceleration ceiling.
++    grad_values = []
++    for i in range(1, len(kappa_smooth)):
++      ds_mid = float(s_mid[i] - s_mid[i - 1])
++      if ds_mid <= 0.2 or s_mid[i] > float(lookahead_m):
++        continue
++      if s_mid[i] < float(_LOW_SPEED_TURN_MIN_LOOKAHEAD_M):
++        continue
++      grad_values.append(abs(float(kappa_smooth[i] - kappa_smooth[i - 1])) / ds_mid)
++    curvature_gradient = float(np.percentile(grad_values, 75.0)) if grad_values else 0.0
++
++    # Sharper steering requests still get a calmer target, but the first
++    # version was deliberately very conservative. These values remain well
++    # below the planner/VM lateral-acceleration ceiling while avoiding an
++    # unnecessary crawl through ordinary tight junctions.
++    comfort_lat_accel = float(np.interp(
++      required_steer_deg,
++      [float(_LOW_SPEED_TURN_MIN_STEER_DEG), 70.0, 120.0, 180.0],
++      [2.05, 1.90, 1.70, 1.55],
++    ))
++    v_lat = math.sqrt(max(0.1, comfort_lat_accel) / peak_kappa)
++
++    # Retain the raw peak as a safety backstop, but at a deliberately looser
++    # lateral-accel target so one apex/path spike cannot own the whole turn.
++    v_peak_backstop = math.sqrt(
++      float(_LOW_SPEED_TURN_PEAK_BACKSTOP_LAT_ACCEL_MS2) / raw_peak_kappa
++    )
++    v_lat = min(float(v_lat), float(v_peak_backstop))
++
++    v_jerk = float("inf")
++    if curvature_gradient > 1e-5:
++      raw_v_jerk = (float(_LOW_SPEED_TURN_VM_JERK_MS3) / curvature_gradient) ** (1.0 / 3.0)
++      v_jerk = max(
++        float(raw_v_jerk),
++        float(v_lat) - float(_LOW_SPEED_TURN_MAX_JERK_SPEED_DROP_MS),
++      )
++
++    target_speed = max(
++      float(_LOW_SPEED_TURN_MIN_TARGET_MS),
++      min(float(v_lat), float(v_jerk)),
++    )
++    return (target_speed, turn_distance, peak_kappa, raw_peak_kappa,
++            required_steer_deg, yaw_excursion, curvature_gradient)
++
++  def update(self, model_msg, v_ego, enabled, driver_override=False):
++    if (not bool(enabled)
++        or bool(driver_override)
++        or float(v_ego) < float(_LOW_SPEED_TURN_MIN_EGO_MS)
++        or float(v_ego) > float(_LOW_SPEED_TURN_MAX_EGO_MS)):
++      self._clear()
++      return None
++
++    geometry = self._geometry(model_msg, float(v_ego))
++    if geometry is None:
++      self.confirm_frames = 0
++      if not self.active:
++        self._clear()
++        return None
++
++      # Briefly taper an established guard instead of dropping a legitimate
++      # turn request on one noisy model frame.
++      self.release_frames += 1
++      if self.release_frames > int(_LOW_SPEED_TURN_RELEASE_FRAMES):
++        self._clear()
++        return None
++      taper = max(0.0, 1.0 - (self.release_frames / float(_LOW_SPEED_TURN_RELEASE_FRAMES)))
++      self.guard_accel = min(float(_LOW_SPEED_TURN_MAX_ACCEL_MS2), float(self.guard_accel) * taper)
++      self.reason = "release_hysteresis"
++      return float(self.guard_accel)
++
++    self.release_frames = 0
++    self.confirm_frames = min(int(_LOW_SPEED_TURN_CONFIRM_FRAMES), self.confirm_frames + 1)
++    (target_speed, turn_distance, peak_kappa, raw_peak_kappa, required_steer_deg,
++     yaw_excursion, curvature_gradient) = geometry
++
++    self.target_speed = float(target_speed)
++    self.turn_distance = float(turn_distance)
++    self.peak_curvature = float(peak_kappa)
++    self.raw_peak_curvature = float(raw_peak_kappa)
++    self.required_steer_deg = float(required_steer_deg)
++    self.yaw_excursion_rad = float(yaw_excursion)
++    self.curvature_gradient = float(curvature_gradient)
++
++    if self.confirm_frames < int(_LOW_SPEED_TURN_CONFIRM_FRAMES) and not self.active:
++      self.reason = "confirming"
++      return None
++
++    self.active = True
++    self.reason = "sharp_turn"
++
++    # Aim to be at target speed just before the high-curvature section. The
++    # guard is a ceiling only: existing E2E/MPC braking may always ask for more.
++    braking_distance = max(3.0, float(turn_distance) - 2.0)
++    if float(v_ego) > (float(target_speed) + 0.2):
++      required_accel = (
++        float(target_speed) ** 2 - float(v_ego) ** 2
++      ) / (2.0 * braking_distance)
++    else:
++      # Already at/below the calculated turn speed: permit only a gentle
++      # approach acceleration so cruise cannot surge into the bend.
++      required_accel = max(0.0, (float(target_speed) - float(v_ego)) / 1.5)
++
++    self.guard_accel = float(np.clip(
++      required_accel,
++      float(_LOW_SPEED_TURN_MAX_DECEL_MS2),
++      float(_LOW_SPEED_TURN_MAX_ACCEL_MS2),
++    ))
++    return float(self.guard_accel)
++
++
+ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
+   target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
+   j_cruise = np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)
+@@ -39,6 +288,7 @@
+     self.dt = dt
+     self.accel_boost = AccelBoost()
+     self.curve_speed = CurveSpeed(dt)
++    self.turn_guard = XnorLowSpeedSharpTurnGuard(CP)
+ 
+     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
+     self.a_cruise = init_a
+@@ -80,13 +330,14 @@
      # No change cost when user is controlling the speed, or when standstill
      prev_accel_constraint = not (reset_state or sm['carState'].standstill)
  
@@ -5190,6 +5343,21 @@
  
      self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
      self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
+@@ -119,6 +370,14 @@
+ 
+     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
++    # 1.0 deprecated experimentalMode. Limit to active Tesla longitudinal
++    # on the local model. Exclude all big sessions until runner qualification.
++    car = sm['carState']
++    enabled = self.CP.brand == 'tesla' and self.CP.openpilotLongitudinalControl and not reset_state and not sm['modelV2'].big
++    cap = self.turn_guard.update(sm['modelV2'], float(v_ego), enabled, driver_override=car.brakePressed or car.gasPressed)
++    if cap is not None and cap < output_a_target:
++      output_a_target = cap
++      self.mpc.source = LongitudinalPlanSource.e2e
+     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+ 
+     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 --- a/openpilot/selfdrive/selfdrived/selfdrived.py
 +++ b/openpilot/selfdrive/selfdrived/selfdrived.py
 @@ -20,6 +20,7 @@

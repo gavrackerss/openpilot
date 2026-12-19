@@ -4,10 +4,10 @@
 04 Replay | Sustained HSO, 149 and 150 frame delay, angle and stalk extensions, EPAS vetoes | Check failed rearm and physical override after the synthetic hands threshold sweep
 05 Host | Tap, blind spot, timeout and one-lane scenarios | Check other brands and simultaneous stalk events
 06 Replay | 512 readiness combinations and 64 route combinations | Verify native handback on recorded paired streams with indicator hold
-07 Open | No cluster rendering test | Compare IC status, line quality and suppression to native AP
+07 Retired | Legacy cluster lane overlay removed | Native perception retained
 08 Replay | Decoded zero-speed and off-highway request bits in compiled observer, tested isolation and expiry | Verify actual ECU capability and separate standstill engagement on bench
 09 Replay | Unity and Hybrid experimental requests separated in host and observer, 128 combinations | Validate cold-start marker behaviour, keep cluster rewrite disabled
-10 Open | In both main trees VTB appears in Params and Tesla UI only | Establish whether any external consumer exists before claiming blending
+10 Host | Default-off opposing physical torque blend before VM limits | Validate torque sign, tuning and HSO transitions
 11 Replay | Native 1.0 radar point schema, range, index, SGU and CAN faults, 7 of 7 historical AEB candidates forwarded | Verify offset and inversion, real AEB arbitration and radar mounting
 12 Replay | 32 ownership combinations, V229 standstill priming, cancel, pedals, bad inputs and both counters | Check genuine template cadence, ownership and complete handback
 13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
@@ -19,7 +19,7 @@
 19 Host | Compiled MPC on four synthetic lead scenes with and without traffic | Compare stuck leads, stale planner, map confidence, bootstrap and TACC with old controller
 20 Host | Pinned old two-horizon stop predicate, Tesla stopping ramp, release and lead veto tests | Compare recorded trajectories and stop-to-launch timing
 21 Host | Native AccelBoost suppression and filtered recovery, no second DEC planner | Compare real CTM and LS2 input traces and V232 release
-22 Host | Mirrored synthetic curves and exits against original 0.11.2 turn guard, different response confirmed | Compare actual model outputs and map interaction before selecting a guard
+22 Host | Pinned 0.11.2 predictive guard in Tesla local longitudinal replay | Compare recorded turns, map interaction and remote runners
 23 Host | Scarab LFS identity, Chestnut disabled, mocked detection and retry | Verify Scarab cold boot with and without a phone. Springbok is excluded
 24 Host | Real OPM10V3 and TSFDOM downloads, separate catalogue versions, missing-file rejection and failed refresh preservation | Test on-device selection, favourites, manager download and cache clearing
 25 Host | Protocol-5 buffer reading, packed split and combined dispatch, original split ONNX parser comparison and wrapper exit | Run a verified downloaded bundle on target QCOM
@@ -36,7 +36,7 @@
 36 Host | Short, mixed, incomplete and fifth-frame synthetic failures | Run real 64-frame comparisons for each engine
 37 Host | Both HUD update methods with stale cluster speed and missing SET | Verify actual rendering and unit transitions
 38 Host | Manual sign callbacks, two taps, timeout and clear | Check touch routing on both displays
-39 Open | Additional lane selector remains unverified | Match historical UI and cluster evidence
+39 Retired | Extra lane display retired | Native display retained
 40 Host | Exclusive Tesla callbacks and model labels | Exercise full navigation and refresh on hardware
 41 Host | Sound preference tests retain refusal and warnings | Verify sleep alerts and actual audio
 42 Host | 100 simulated camera switching cycles | Count real readers and check for black frames

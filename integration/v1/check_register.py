@@ -15,6 +15,12 @@ pending = []
 for row in rows:
   if len(row) != 5 or not all(field.strip() for field in row):
     sys.exit(f"Incomplete row {row[0]}")
+  if int(row[0]) in (7,39):
+    if row[2] != 'RETIRED':
+      sys.exit('Legacy display rows must remain retired')
+    continue
+  if row[2] == 'RETIRED':
+    sys.exit('Unexpected retirement')
   if not re.fullmatch(r'PASS \[evidence\]\(https://[^ )]+\)', row[2]):
     pending.append(f"{row[0].strip()} {row[1]} ({row[2]})")
 print(f"50 rows accounted for, {len(pending)} still awaiting release evidence")

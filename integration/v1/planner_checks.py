@@ -29,8 +29,8 @@ def scene(speed,curvature=0.,lead=None):
   yaw=distance*curvature
   x=np.sin(yaw)/curvature if curvature else distance
   y=(1-np.cos(yaw))/curvature if curvature else np.zeros_like(t)
-  car=NS(vEgo=speed,aEgo=0.,vCruise=100.,standstill=speed==0.,followDistanceS=3,brakePressed=False,cruiseState=NS(standstill=False))
-  model=NS(position=NS(x=x,y=y,t=t),orientation=NS(z=yaw),velocity=NS(x=np.full_like(t,speed)),
+  car=NS(vEgo=speed,aEgo=0.,vCruise=100.,gasPressed=False,standstill=speed==0.,followDistanceS=3,brakePressed=False,cruiseState=NS(standstill=False))
+  model=NS(big=False,position=NS(x=x,y=y,t=t),orientation=NS(z=yaw),velocity=NS(x=np.full_like(t,speed)),
            orientationRate=NS(z=np.full_like(t,speed*curvature)),action=NS(desiredAcceleration=.7,shouldStop=False),
            leadsV3=[NS(a=np.zeros(6)),NS(a=np.zeros(6))])
   empty=NS(present=False,modelProb=0.)
@@ -112,3 +112,22 @@ for speed,dist,lead_speed in [(0.,4.,0.),(5.,12.,0.),(13.,32.,5.),(10.,40.,10.)]
   print('Ego, range, lead speed, open and lead accelerations',speed,dist,lead_speed,outputs)
   assert outputs[1]<=outputs[0]+1e-4
 print('Compiled MPC, both stalk paths, stopped, closing, matched and empty lead scenes passed')
+
+for sign in (-1,1):
+  for speed in (2.9,3.,6.,10.,14.,18.,18.1):
+    ref=env['XnorLowSpeedSharpTurnGuard'](cp)
+    p=LongitudinalPlanner(cp,init_v=speed)
+    for i in range(50):
+      s=scene(speed,sign*.045 if i<32 else 0.)
+      s['modelV2'].big=i==6
+      s['carState'].gasPressed=i==12
+      s['carState'].brakePressed=i==18
+      cap=ref.update(s['modelV2'],speed,i!=6,i in (12,18))
+      p.update(s)
+      assert vars(ref)==vars(p.turn_guard), (speed,i,ref.reason,p.turn_guard.reason)
+      if cap is not None:
+        assert p.output_a_target<=cap+1e-6
+      if speed==10. and i==5:
+        assert cap is not None and math.isclose(p.output_a_target,cap,abs_tol=1e-6)
+    assert not p.turn_guard.active
+print('700 pinned guard state comparisons through the compiled planner and mirrored output caps passed')

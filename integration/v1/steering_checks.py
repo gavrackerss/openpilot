@@ -36,3 +36,18 @@ def check_legacy(controller):
       if i % 40 == 0:
         print(f'Legacy {speed:g} m/s, cap {min(360.,angle):.4f} deg, step {min(5.,.02*angle):.4f} deg')
   print('804 continuous steering limit comparisons passed')
+  from types import SimpleNamespace as NS
+  from opendbc.car.tesla.values import STEER_THRESHOLD
+  assert not controller._vtb
+  for sign in (-1.,1.):
+    cs=NS(out=NS(steeringAngleDeg=3.,steeringTorque=2.*sign),physical_steer_torque=-sign*STEER_THRESHOLD)
+    target=3.+4.*sign
+    assert controller._blend_target(cs,target)==target
+    controller._vtb=True
+    for fraction in (-1.,0.,.25,.5,.75,1.,2.,math.nan,math.inf):
+      cs.physical_steer_torque=-sign*STEER_THRESHOLD*fraction
+      expected=3.+4.*sign*max(0.,min(1.,1.-fraction)) if math.isfinite(fraction) else 3.
+      assert controller._blend_target(cs,target)==expected
+    controller._vtb=False
+  assert not hasattr(controller,'_process_lane_telemetry') and not hasattr(controller,'_ic_lane_model_state')
+  print('Opposing physical torque, synthetic nudge isolation, both signs, off and invalid input passed')

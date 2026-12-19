@@ -11,6 +11,7 @@ states = Counter()
 for i, (item, evidence, missing) in enumerate(checks, 1):
   number, status = item.split()
   assert i == int(number) == int(rows[i-1].split('|')[1])
-  assert status in ('Host','Replay','Open') and evidence.strip() and missing.strip()
+  assert status in ('Host','Replay','Open','Retired') and evidence.strip() and missing.strip()
+  assert (status == 'Retired') == (i in (7,39))
   states[status] += 1
 print("Scope only. No release approvals.", dict(states))
