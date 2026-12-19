@@ -34,8 +34,8 @@ class ModelsLayout(XnorPanel):
     super().__init__()
 
     self._runtime = text_item(
-      "Native driving model", "Scarab / Springbok",
-      description="Scarab runs on-device. Springbok requires Chestnut. A saved selection does not activate a custom model in this integration build.",
+      "Native driving model", "Scarab",
+      description="This build runs Scarab on-device. Springbok is not compiled in. Saved custom models remain offline.",
     )
     self._downloaded = text_item(
       "Saved model", "Native 1.0",
@@ -118,8 +118,7 @@ class ModelsLayout(XnorPanel):
     else:
       self._downloaded.action_item.set_text("Native 1.0")
 
-    runtime = "Springbok" if self._params.get_bool("ChestnutActive") else "Scarab"
-    self._runtime.action_item.set_text(runtime)
+    self._runtime.action_item.set_text("Scarab")
     jetlink_choice = normalize_jetlink(self._params.get(JETLINK_PARAM))
     self._jetlink_runtime.action_item.set_text(JETLINK_LABELS[jetlink_choice])
 

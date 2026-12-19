@@ -4,10 +4,23 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 from itertools import product
 import threading
+import subprocess
 import ast
 
 
-source = Path("openpilot/selfdrive/modeld/modeld.py").read_text()
+modeldir = Path("openpilot/selfdrive/modeld")
+pointer = subprocess.check_output(["git", "show", "HEAD:openpilot/selfdrive/modeld/models/driving_supercombo.onnx"], text=True)
+assert pointer.splitlines() == [
+  "version https://git-lfs.github.com/spec/v1",
+  "oid sha256:962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548",
+  "size 69699272",
+]
+compiled = next(node for node in ast.parse((modeldir/"helpers.py").read_text()).body
+                if isinstance(node,ast.FunctionDef) and node.name == 'chestnut_compiled')
+assert len(compiled.body)==1 and isinstance(compiled.body[0], ast.Return) and ast.literal_eval(compiled.body[0].value) is False
+assert "compile_model('models/driving_supercombo.onnx', 'models/driving_tinygrad.pkl')" in (modeldir/"SConscript").read_text()
+print("Scarab matches the comma 1.0 LFS pointer. This checkout excludes Springbok.")
+source = (modeldir/"modeld.py").read_text()
 selection = next(x for x in ast.walk(ast.parse(source)) if isinstance(x, ast.Assign)
                  and isinstance(x.targets[0],ast.Name) and x.targets[0].id == "CHESTNUT")
 predicate = compile(ast.Expression(selection.value), "modeld.py", "eval")

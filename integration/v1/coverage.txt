@@ -20,7 +20,7 @@
 20 Open | No recorded stop and launch comparison | Validate actuator delay, lead stop and release suppression
 21 Open | Native Autospeed remains selected | Document DEC retirement and compare AccelBoost for both custom models
 22 Open | No turn-guard integration proof | Compare sharp bends and exits for both Jetlink choices
-23 Host | USB detection and native model load, fallback and retry simulations | Cold boot on actual hardware with and without a phone
+23 Host | Scarab LFS identity, Chestnut disabled, mocked detection and retry | Verify Scarab cold boot with and without a phone. Springbok is excluded
 24 Host | Pinned v23 catalogue, 55 modern plus separate v17 fallback | Verify real downloads, favourites, refresh and cache clearing
 25 Host | Split and combined queue allocation, action extraction and wrapper exit | Run a verified downloaded bundle on target QCOM
 26 Host | Bundle selection, session latch and fallback | Repeat actual ignition cycles and watch for a logo hang

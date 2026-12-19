@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
   country = next(iter(menu['nation']))
   state = next(iter(menu['us_state']))
   with patch.multiple(osm, MAP_ROOT=root, SELECTION_PATH=root/'choice.json', OFFLINE_MAP_PATH=root/'offline', TMP_MAP_PATH=root/'tmp'):
-    panel = NS(_menu=menu, _country_code=country, _state_code=state, _last_storage_refresh=0)
+    panel = NS(_path_state=osm.OSMLayout._path_state, _menu=menu, _country_code=country, _state_code=state, _last_storage_refresh=0)
     osm.OSMLayout._save_selection(panel)
     panel._country_code = panel._state_code = ''
     osm.OSMLayout._load_selection(panel)
