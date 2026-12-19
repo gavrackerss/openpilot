@@ -28,13 +28,15 @@
        CANPacket_t to_send;
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
-@@ -332,6 +332,14 @@
+@@ -332,6 +332,16 @@
    bool tesla_stock_aeb;
    // Only rising edges while controls are not allowed are considered for these systems:
    // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
 +  bool hybrid_native_steering;
 +  bool hybrid_hold_candidate;
 +  uint32_t hybrid_steer_us;
++  // Private configuration telemetry only. No car-facing configuration changes.
++  uint8_t hybrid_capabilities;
 +  bool hybrid_observed;
 +  bool hybrid_steer_sample;
 +  uint32_t hybrid_seen_us;
@@ -43,7 +45,7 @@
    bool tesla_stock_lkas;
    bool tesla_stock_lkas_prev;
    // Only Summon is currently supported due to Autopark not setting Autopark state properly
-@@ -419,6 +427,8 @@
+@@ -419,6 +429,8 @@
    const safety_hooks *hooks;
  } safety_hook_config;
  
@@ -54,7 +56,7 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,45 @@
+@@ -187,7 +187,57 @@
    return valid;
  }
  
@@ -67,6 +69,17 @@
 +  bool hybrid = valid && ((packet->data[5] & 0xC1U) == 0x40U);
 +  safety.hybrid_v221_requested = hybrid && ((packet->data[4] & 0x40U) != 0U);
 +  safety.hybrid_v229_requested = hybrid && ((packet->data[5] & 0x08U) != 0U);
++  // Decode the two capability requests separately from the bench-only bits.
++  // A Unity test is meaningful only with AP disabled. Always-on requires Hybrid.
++  bool unity = valid && ((packet->data[5] & 0xC1U) == 0x80U);
++  bool config_valid = valid && ((packet->data[5] & 1U) == 0U) && ((packet->data[5] & 0xC0U) != 0xC0U);
++  safety.hybrid_capabilities = config_valid ? (packet->data[4] & 0x18U) : 0U;
++  if (hybrid) {
++    safety.hybrid_capabilities |= packet->data[4] & 0x20U;
++  }
++  if (unity && ((packet->data[5] & 0x10U) != 0U)) {
++    safety.hybrid_capabilities |= 1U;
++  }
 +  safety.hybrid_observed = hybrid;
 +  if (!hybrid) {
 +    safety.hybrid_hold_candidate = false;
@@ -78,6 +91,7 @@
 +static void hybrid_expire(uint32_t now) {
 +  uint32_t age = now - safety.hybrid_seen_us;
 +  if (age > 150000U) {
++    safety.hybrid_capabilities = 0U;
 +    safety.hybrid_v221_requested = false;
 +    safety.hybrid_observed = false;
 +  }
@@ -100,7 +114,7 @@
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -208,6 +246,22 @@
+@@ -208,6 +258,22 @@
      }
    }
  
@@ -123,7 +137,7 @@
    return valid;
  }
  
-@@ -223,6 +277,10 @@
+@@ -223,6 +289,10 @@
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
@@ -134,7 +148,7 @@
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -233,6 +291,26 @@
+@@ -233,6 +303,26 @@
      safety_allowed = safety_setup.current_hooks->tx(msg);
    }
  
@@ -161,7 +175,7 @@
    return !safety.relay_malfunction && whitelisted && safety_allowed;
  }
  
-@@ -272,6 +350,9 @@
+@@ -272,6 +362,9 @@
  }
  
  static void tick_copy(void) {
@@ -171,7 +185,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -429,6 +510,47 @@
+@@ -429,6 +522,47 @@
    return destination_bus;
  }
  

@@ -52,7 +52,7 @@ replay = """
 #include <stdint.h>
 #include <stdbool.h>
 typedef struct { unsigned bus, data_len_code, extended, fd, returned, rejected; uint8_t data[8]; } CANPacket_t;
-struct { uint32_t hybrid_seen_us, hybrid_steer_us; bool hybrid_hold_candidate, hybrid_observed, hybrid_steer_sample, hybrid_v221_requested, hybrid_v229_requested; } safety;
+struct { uint8_t hybrid_capabilities; uint32_t hybrid_seen_us, hybrid_steer_us; bool hybrid_hold_candidate, hybrid_observed, hybrid_steer_sample, hybrid_v221_requested, hybrid_v229_requested; } safety;
 """ + observer + """
 int main(void) {
   CANPacket_t p = {.data_len_code=8};
@@ -68,6 +68,15 @@ for hybrid, disabled, cancel, owner, stopgo in itertools.product((False, True), 
     replay += f"hybrid_expire(t+{elapsed}U);\n"
     replay += f"assert(safety.hybrid_v221_requested == {int(active and owner and elapsed <= 150000)});\n"
     replay += f"assert(safety.hybrid_v229_requested == {int(active and stopgo and elapsed <= 250000)});\n"
+for hybrid, disabled, cancel, zero, highway, always, test in itertools.product((False, True), repeat=7):
+  _, data, _ = namespace['create_fake_das_msg'](False, disabled, 0, hybrid_native_ap=hybrid, stalk_cancel=cancel,
+    acc_from_zero_enable=zero, offhighway_alc_enable=highway, autopilot_always_on_enable=always, autosteer_247_test=test)
+  expected = 0 if cancel or (hybrid and disabled) else 16*zero + 8*highway + 32*(hybrid and always) + (disabled and test)
+  replay += f"""
+  p.data[4]={data[4]}; p.data[5]={data[5]}; hybrid_observe(&p,t);
+  hybrid_expire(t+150000U); assert(safety.hybrid_capabilities == {expected});
+  hybrid_expire(t+150001U); assert(safety.hybrid_capabilities == 0);
+"""
 for field in ('bus', 'extended', 'fd', 'returned', 'rejected', 'data_len_code'):
   replay += f"""
   p.data[4]=64; p.data[5]=72; hybrid_observe(&p,t);
@@ -80,4 +89,4 @@ with tempfile.TemporaryDirectory() as tmp:
   exe = Path(tmp) / "observer"
   subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", exe], input=replay + "}\n", text=True, check=True)
   subprocess.run([exe], check=True)
-print("32 host carrier combinations, expiry across timer wrap and six malformed headers passed")
+print("128 capability cases, 32 host carrier combinations, expiry across timer wrap and six malformed headers passed")

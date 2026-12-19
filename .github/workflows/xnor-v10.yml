@@ -40,6 +40,7 @@ jobs:
           git -C opendbc_repo diff --exit-code -- opendbc/safety
           git -C panda diff --exit-code
           python3 -m compileall -q opendbc_repo/opendbc/car/tesla openpilot/selfdrive/controls openpilot/selfdrive/car
+          python3 integration/v1/boot_checks.py
           python3 integration/v1/host_checks.py
           python3 integration/v1/brake_checks.py
       - uses: astral-sh/setup-uv@v6

@@ -127,3 +127,65 @@ for speed in (30,40,50,60,70):
   for invalid in (0., -1., float('nan'), float('inf')):
     assert not set_sync(target, invalid, 0) and not set_sync(invalid, target, 0)
 print("V231 posted speeds, freshness, invalid set speed and intervention gates passed")
+
+from opendbc.car.tesla.legacy_modules.HSO_module import HSOController
+hso = HSOController()
+driver = NS(enableHSO=True, HSOSteeringPressed=True, hsoNumbPeriod=1.5,
+            turnSignalStalkState=0, out=NS(steeringAngleDeg=0.0))
+wheel = NS(steeringAngleDeg=0.)
+for frame in range(200,501):
+  assert hso.update_stat(driver,True,wheel,frame)
+driver.HSOSteeringPressed=False
+assert hso.update_stat(driver,True,wheel,649)
+assert not hso.update_stat(driver,True,wheel,650)
+for stalk, angle, extended in [(0,30,False),(0,-30.01,True),(1,0,True),(2,0,True)]:
+  driver.HSOSteeringPressed=True
+  assert hso.update_stat(driver,True,wheel,700)
+  driver.HSOSteeringPressed=False
+  driver.turnSignalStalkState=stalk
+  wheel.steeringAngleDeg=angle
+  assert hso.update_stat(driver,True,wheel,849)
+  assert hso.update_stat(driver,True,wheel,850)==extended
+  assert not hso.update_stat(driver,False,wheel,851)
+print('Sustained HSO, exact delay, stalk and angle extensions passed')
+
+ctx = NS(_v229_di_engaged_since_frame=-1,_v229_owner_now=True,_v229_mode='init',_v229_last_diag_frame=-1000,
+         tesla_can=NS(create_das_control_template=lambda **kwargs:kwargs))
+state = NS(stock_cruise_state='STANDBY',out=NS(vEgo=0.,gearShifter=cc.structs.CarState.GearShifter.drive,
+                                             brakePressed=False,gasPressed=False,regenBraking=False))
+control = NS(enabled=False,longActive=False,actuators=NS(accel=1.),cruiseControl=NS(cancel=False))
+def templates(frame,mode):
+  sends=[]
+  ctx.frame=frame
+  controller._v229_stopgo_long(ctx,control,state,sends)
+  assert ctx._v229_mode==mode
+  if not ctx._v229_owner_now or frame%2:
+    assert not sends
+    return
+  assert [m['powertrain'] for m in sends]==[False,True]
+  for m in sends:
+    assert m['counter']==(frame//2)%8 and math.isfinite(m['set_speed_kph'])
+    if mode in ('neutral','cancel'):
+      assert m['accel_max']==m['accel_min']==0.
+  return sends[0]
+assert templates(0,'priming')['set_speed_kph']==0
+control.enabled=True
+templates(2,'neutral')
+control.longActive=True
+assert templates(4,'active')['accel_max']==1.
+templates(5,'active')
+for key in ['brakePressed','gasPressed','regenBraking']:
+  with patch.object(state.out,key,True):
+    templates(6,'neutral')
+for obj,key,value in [(control,'enabled',False),(control.cruiseControl,'cancel',True),
+                      (state.out,'vEgo',float('nan')),(control.actuators,'accel',float('inf'))]:
+  with patch.object(obj,key,value):
+    templates(8,'cancel')
+state.stock_cruise_state='STANDSTILL'
+control.actuators.accel=-99.
+assert templates(14,'active')['accel_min']==cc.CarControllerParams.ACCEL_MIN
+control.enabled=control.longActive=False
+templates(16,'cancel')
+ctx._v229_owner_now=False
+templates(18,'native')
+print('V229 standstill, both templates, pedal vetoes, invalid inputs, counter wrap and handback passed')
