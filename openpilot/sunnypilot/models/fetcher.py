@@ -97,7 +97,8 @@ class ModelCache:
     """Checks if the cache has expired"""
     current_time = int(time.monotonic() * 1e9)
     last_sync = self.params.get(self._LAST_SYNC_KEY) or 0
-    return bool(last_sync == 0) or (current_time - last_sync) >= self.cache_timeout
+    # Params survive a reboot, monotonic timestamps do not.
+    return not isinstance(last_sync, int) or last_sync <= 0 or not 0 <= current_time - last_sync < self.cache_timeout
 
   def get(self) -> tuple[dict, bool]:
     """
@@ -188,7 +189,13 @@ class ModelFetcher:
       response.raise_for_status()
       json_data = response.json()
       # Never replace a good catalogue with incompatible or empty entries.
-      if not isinstance(json_data, dict) or not self.model_parser.parse_models(json_data):
+      if not isinstance(json_data, dict):
+        raise ValueError("Invalid model manifest")
+      candidates = json_data.get("bundles", [])
+      if model_cache is self.modern_cache:
+        candidates = [b for b in candidates if self._compatible_small_model(b)]
+      parsed = self.model_parser.parse_models({"bundles": candidates})
+      if not parsed or any(not b.models for b in parsed):
         raise ValueError(f"Model manifest has no compatible bundles: {model_url}")
       model_cache.set(json_data)
       cloudlog.info(f"Updated driving-model catalogue: {model_url}")

@@ -126,8 +126,13 @@ def _bundle_integrity_issues(bundle: custom.ModelManagerSP.ModelBundle | None) -
       filename = getattr(artifact, 'fileName', None) if artifact is not None else None
       if not filename:
         continue
+      if Path(filename).name != filename or filename in ('.', '..'):
+        return ['Invalid model filename']
       chunks = list(getattr(artifact, 'chunks', []) or [])
       if chunks:
+        from openpilot.common.file_chunker import get_chunk_name
+        if any(chunk.fileName != get_chunk_name(filename, i, len(chunks)) for i, chunk in enumerate(chunks)):
+          issues.append(f'{filename}: invalid chunk sequence')
         manifest = get_manifest_path(os.path.join(root, filename))
         try:
           with open(manifest, encoding='utf-8') as stream:
@@ -140,6 +145,9 @@ def _bundle_integrity_issues(bundle: custom.ModelManagerSP.ModelBundle | None) -
         issues.append(f'{filename}: SHA256 missing from saved metadata')
 
   for filename, expected_hash in expected_files:
+    if not filename or Path(filename).name != filename or filename in ('.', '..'):
+      issues.append('Invalid local model filename')
+      continue
     path = os.path.join(root, filename)
     if not (os.path.isfile(path) or os.path.isfile(path + '.chunkmanifest')):
       issues.append(f'{filename}: file missing')

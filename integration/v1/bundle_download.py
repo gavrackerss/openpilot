@@ -1,0 +1,51 @@
+"""Fetch a pinned catalogue entry on a disposable runner. Never deserialize a third-party pickle."""
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+from unittest.mock import patch
+import requests
+from openpilot.sunnypilot.models.fetcher import ModelParser
+from openpilot.sunnypilot.models.helpers import _bundle_integrity_issues
+from openpilot.common.file_chunker import get_chunk_name, get_manifest_path, open_file_chunked
+
+item, = [b for b in json.loads(Path(sys.argv[1]).read_text())['bundles']
+         if b['short_name']=='OPM10V3' and b['is_big'] is False and b['is_20hz'] is True]
+bundle = ModelParser._parse_bundle(item)
+with tempfile.TemporaryDirectory() as tmp, patch('openpilot.sunnypilot.models.helpers.model_root',return_value=tmp):
+  root = Path(tmp)
+  assert _bundle_integrity_issues(bundle)
+  for model in bundle.models:
+    for artifact in (model.artifact,model.metadata):
+      if not artifact.fileName:
+        continue
+      name = artifact.fileName
+      assert Path(name).name==name and name not in ('.','..')
+      url = artifact.downloadUri.uri
+      parsed = urlsplit(url)
+      assert parsed.scheme=='https' and parsed.hostname=='huggingface.co' and parsed.path.startswith('/datasets/sunnypilot/')
+      count = len(artifact.chunks)
+      for i in range(count or 1):
+        part = get_chunk_name(name,i,count) if count else name
+        expected = artifact.chunks[i].sha256 if count else artifact.downloadUri.sha256
+        digest = hashlib.sha256()
+        with requests.get(url + part[len(name):], stream=True, timeout=(10,40)) as response:
+          response.raise_for_status()
+          with (root/part).open('xb') as out:
+            for block in response.iter_content(1024*1024):
+              assert out.tell()+len(block) <= 512*1024*1024
+              digest.update(block)
+              out.write(block)
+        assert digest.hexdigest()==expected, part
+      if count:
+        Path(get_manifest_path(root/name)).write_text(str(count))
+      with open_file_chunked(root/name) as f:
+        assert hashlib.file_digest(f,'sha256').hexdigest()==artifact.downloadUri.sha256, name
+      print('Verified',name,count,'chunks',flush=True)
+  issues=_bundle_integrity_issues(bundle)
+  assert not issues, issues
+  (root/part).unlink()
+  assert _bundle_integrity_issues(bundle)
+  print('Real OPM10V3 download, assembled hashes and missing-file rejection passed')

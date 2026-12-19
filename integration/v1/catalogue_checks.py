@@ -49,3 +49,22 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run(['bash', str(target)], text=True, capture_output=True, check=True, timeout=10)
     assert result.stdout.splitlines() == (['sunny','stock'] if rc else ['sunny'])
 print("Native model filenames and SunnyPilot wrapper fallback passed")
+
+from unittest.mock import patch
+from openpilot.sunnypilot.models.fetcher import ModelCache
+cache = ModelCache(params,cache_timeout=10**9,source='modern')
+with patch('openpilot.sunnypilot.models.fetcher.time.monotonic', return_value=5):
+  for stamp, expired in [(0,True),(4000000000,True),(4000000001,False),(6000000000,True),('bad',True)]:
+    saved[cache._LAST_SYNC_KEY]=stamp
+    assert cache._is_expired()==expired
+with patch('openpilot.sunnypilot.models.fetcher.requests.get') as get:
+  fetcher.modern_cache.set=Mock()
+  for invalid in [{}, {'bundles':[dict(modern['bundles'][76],is_big=True)]},
+                   {'bundles':[dict(modern['bundles'][76],models=[])]}]:
+    get.return_value.json.return_value=invalid
+    assert not fetcher._fetch_and_cache_models('test',fetcher.modern_cache)
+  fetcher.modern_cache.set.assert_not_called()
+  get.return_value.json.return_value=modern
+  assert fetcher._fetch_and_cache_models('test',fetcher.modern_cache)
+  fetcher.modern_cache.set.assert_called_once_with(modern)
+print('Reboot, corrupt timer, timeout and incompatible SunnyPilot refresh cases passed')
