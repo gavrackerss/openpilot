@@ -5463,3 +5463,62 @@
  
  VAL_ 3 StW_Angl 16383 "SNA" ;
  VAL_ 3 StW_AnglSens_Id 2 "MUST" 0 "PSBL" 1 "SELF" ;
+--- a/opendbc_repo/opendbc/car/tesla/legacy_modules/CFG_module.py
++++ b/opendbc_repo/opendbc/car/tesla/legacy_modules/CFG_module.py
+@@ -7,6 +7,9 @@
+   from common.params import Params
+ 
+ _P = Params()
++
++# Missing or malformed settings return a fallback without queueing a write.
++# Only explicit saves may modify a persistent value.
+ 
+ 
+ def save_bool_param(param: str, val: bool) -> None:
+@@ -22,10 +25,6 @@
+   except Exception:
+     return bool(default_val)
+   if v is None:
+-    try:
+-      _P.put_bool(param, bool(default_val))
+-    except Exception:
+-      pass
+     return bool(default_val)
+   try:
+     return _P.get_bool(param)
+@@ -46,18 +45,10 @@
+   except Exception:
+     return float(default_val)
+   if v is None:
+-    try:
+-      _P.put(param, str(float(default_val)))
+-    except Exception:
+-      pass
+     return float(default_val)
+   try:
+     return float(v)
+   except Exception:
+-    try:
+-      _P.put(param, str(float(default_val)))
+-    except Exception:
+-      pass
+     return float(default_val)
+ 
+ 
+@@ -74,16 +65,8 @@
+   except Exception:
+     return str(default_val)
+   if v is None:
+-    try:
+-      _P.put(param, str(default_val))
+-    except Exception:
+-      pass
+     return str(default_val)
+   try:
+     return v.decode() if isinstance(v, (bytes, bytearray)) else str(v)
+   except Exception:
+-    try:
+-      _P.put(param, str(default_val))
+-    except Exception:
+-      pass
+     return str(default_val)

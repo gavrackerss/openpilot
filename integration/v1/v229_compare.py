@@ -28,13 +28,13 @@ def trace(exe, side, stream):
       revoked[int(sent)]=int(delay)
       continue
     *numbers, data=line.split()
-    event, t, dt, age, old_age, old, selected, ready, aeb, dest=map(int,numbers)
+    event, t, dt, age, old_age, old, selected, ready, gas, aeb, dest=map(int,numbers)
     if old:
       prior[(t-old_age)&MASK]+=1
     if aeb:
       assert not old and not selected
     if event:
-      rows[(t-age)&MASK].append((age,dt,selected,ready,bytes.fromhex(data)))
+      rows[(t-age)&MASK].append((age,dt,selected,ready,gas,bytes.fromhex(data)))
   return sends,rows,prior,revoked
 
 def analyse(exe, streams):
@@ -46,7 +46,7 @@ def analyse(exe, streams):
   eligible=[[],[]]
   for side,(_,rows,_,_) in enumerate(traces):
     for sent, entries in rows.items():
-      for age,dt,selected,ready,body in entries:
+      for age,dt,selected,ready,gas,body in entries:
         if selected:
           assert ready and 20000<=dt<=60000 and age<=40000
           eligible[side].append((sent,sent+age,body))
@@ -71,7 +71,7 @@ def analyse(exe, streams):
       if not peer:
         counts['no_carrier_before_next_send']+=1
       elif not any(row[3] for row in peer):
-        counts['not_ready']+=1
+        counts["gas_veto" if all(row[4] for row in peer) else "not_ready"]+=1
       elif all(not 20000<=row[1]<=60000 for row in peer):
         counts['cadence']+=1
       else:

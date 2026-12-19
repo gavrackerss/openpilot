@@ -50,6 +50,19 @@ def main():
           "can_parser_count": len(ci.can_parsers),
           "hybrid_owner_authorized": False,
         }
+      from opendbc.car.tesla.legacy_modules import CFG_module
+      from unittest.mock import Mock, patch
+      store=Mock()
+      store.get.return_value=None
+      with patch.object(CFG_module, '_P', store):
+        assert CFG_module.load_bool_param("TinklaHybridNativeAP",False) is False
+        assert CFG_module.load_float_param("missing",1.)==1.
+        assert CFG_module.load_str_param("missing","local")=="local"
+        store.get.return_value="bad-float"
+        assert CFG_module.load_float_param("bad",2.)==2.
+        store.put_bool.assert_not_called()
+        store.put.assert_not_called()
+      print("Legacy parameter fallback reads queued no writes")
       params = temporary_params()
       for disabled in (False, True):
         for hybrid in (False, True):
@@ -57,7 +70,9 @@ def main():
             for key, value in (("TinklaAutopilotDisabled", disabled), ("TinklaHybridNativeAP", hybrid),
                                ("TinklaIgnoreStockAeb", warning)):
               params.put_bool(key, value, block=True)
-            assert CarInterface._hybrid_selection() == (disabled, hybrid and not disabled, warning)
+            expected = (disabled, hybrid and not disabled, warning)
+            actual = CarInterface._hybrid_selection()
+            assert actual == expected, (expected,actual)
             cp = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_S_HW2)
             assert cp.pcmCruise == (hybrid and not disabled) and cp.openpilotLongitudinalControl
             flags = 16 | 1 | (64 if hybrid or disabled else 0) | (128 if warning else 0)

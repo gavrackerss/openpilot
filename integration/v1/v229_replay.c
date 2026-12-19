@@ -60,8 +60,8 @@ int main(int argc, char **argv) {
           pending=true;
         }
         if (prior) assert(hybrid_sum(copy.data,false)==copy.data[7]);
-        printf("%u %u %u %u %u %u %u %u %u %d ",event,timer_cnt,dt,timer_cnt-safety.hybrid_long_us,
-               timer_cnt-tesla_legacy_v229_tmpl_us,prior,current,hybrid_ready(),tesla_legacy_stock_aeb,dest);
+        printf("%u %u %u %u %u %u %u %u %u %u %d ",event,timer_cnt,dt,timer_cnt-safety.hybrid_long_us,
+               timer_cnt-tesla_legacy_v229_tmpl_us,prior,current,hybrid_ready(),safety.gas_pressed,tesla_legacy_stock_aeb,dest);
         for (unsigned i=0; i<8U; ++i) printf("%02x",safety.hybrid_selected[i]);
         putchar('\n');
       }
