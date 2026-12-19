@@ -47,4 +47,4 @@
 47 Host | Native fingerprint and firmware order, unseen events, passive startup, failed init and recovery | Verify physical cold boot and handshake timing
 48 Host | Dual-Panda recovery simulation and compiled pandad | Exercise physical USB and SPI recovery
 49 Host | Exact Panda, opendbc, Tinygrad and msgq pins, native and patched MCU builds | Confirm executable modes, AGNOS packaging and ABI on device
-50 Host | Five historical files restored temporarily and verified, 53 old test and tool paths mapped | Review history conflicts, revalidate combined tree and rehearse full rollback
+50 Host | Five historical files restored temporarily and verified, 53 old test and tool paths mapped; retained Jetlink warp-abort and transport tests rebased onto the live 0.10.4 contracts without deleted migration snapshots | Review history conflicts, revalidate combined tree and rehearse full rollback

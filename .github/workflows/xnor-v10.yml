@@ -25,6 +25,8 @@ jobs:
           python3 integration/v1/startup_checks.py
           python3 integration/v1/pipeline_checks.py
           python3 tests/test_xnor_v10_jetlink_recovery.py
+          python3 tests/test_xnor_v0112_jetlink_native_warp_abort.py
+          python3 tests/test_xnor_v0112_jetlink_transport_reliability.py
           PYTHONPATH=. python3 integration/v1/stream_checks.py
           python3 integration/v1/panda_recovery_test.py
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink

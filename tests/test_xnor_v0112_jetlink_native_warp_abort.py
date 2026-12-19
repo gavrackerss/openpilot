@@ -14,7 +14,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / "jetlink/openpilot/model_state.py"
-ARCHIVED = ROOT / "migration/jetlink_legacy/openpilot/model_state.py"
 
 
 def load_prepare():
@@ -22,21 +21,22 @@ def load_prepare():
   tree = ast.parse(source)
   cls = next(node for node in tree.body
              if isinstance(node, ast.ClassDef) and node.name == "JetlinkModelState")
-  method = copy.deepcopy(next(node for node in cls.body
-                              if isinstance(node, ast.FunctionDef) and node.name == "prepare"))
+  methods = [copy.deepcopy(node) for node in cls.body
+             if isinstance(node, ast.FunctionDef) and node.name in ("_start_warp", "prepare")]
 
   # This isolated test executes only the failure path immediately after
   # client.drain(); annotations and NumPy-dependent scalar packing are never
   # evaluated. Remove annotations so the tiny CI environment needs stdlib only.
-  method.returns = None
-  for arg in method.args.args + method.args.kwonlyargs:
-    arg.annotation = None
+  for method in methods:
+    method.returns = None
+    for arg in method.args.args + method.args.kwonlyargs:
+      arg.annotation = None
 
   harness = ast.ClassDef(
     name="Harness",
     bases=[],
     keywords=[],
-    body=[method],
+    body=methods,
     decorator_list=[],
   )
   module = ast.Module(body=[harness], type_ignores=[])
@@ -80,6 +80,7 @@ class FailingClient:
 class JetlinkNativeWarpAbort(unittest.TestCase):
   def test_prepare_failure_synchronizes_launched_warp(self):
     state = Harness()
+    state.ahead = None
     state.warp = FakeWarp()
     state.client = FailingClient()
 
@@ -102,14 +103,19 @@ class JetlinkNativeWarpAbort(unittest.TestCase):
     state.warp.wait()
     self.assertFalse(state.warp.pending)
 
-  def test_live_and_preserved_model_state_remain_identical(self):
-    self.assertEqual(LIVE.read_bytes(), ARCHIVED.read_bytes())
+  def test_live_model_state_keeps_both_warp_entry_points(self):
+    source = LIVE.read_text()
+    self.assertIn("if hasattr(self.warp, 'start_buffers'):", source)
+    self.assertIn("self.warp.start_buffers(bufs, transforms)", source)
+    self.assertIn("self.warp.start(_address(bufs['img'])", source)
 
   def test_cleanup_is_failure_only_and_preserves_normal_wait(self):
     source = LIVE.read_text()
     self.assertIn("except Exception:", source)
     self.assertIn('self._log.exception("jetlink: failed to synchronize aborted camera warp")', source)
-    # One wait in the exception cleanup, one on the unchanged success path.
+    # The active 0.10.4 path has direct waits for verification and the normal
+    # current-frame path. Failure uses abort() when available, otherwise the
+    # same wait callable without invoking it in the getattr expression.
     prepare = ast.get_source_segment(
       source,
       next(node for node in
@@ -118,6 +124,8 @@ class JetlinkNativeWarpAbort(unittest.TestCase):
            if isinstance(node, ast.FunctionDef) and node.name == "prepare"),
     )
     self.assertEqual(prepare.count("self.warp.wait()"), 2)
+    self.assertIn('getattr(self.warp, "abort", self.warp.wait)()', prepare)
+    self.assertIn("if early is None:\n      self.warp.wait()", prepare)
 
 
 if __name__ == "__main__":

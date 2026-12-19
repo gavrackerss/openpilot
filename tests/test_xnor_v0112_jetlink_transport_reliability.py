@@ -6,7 +6,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_PATH = ROOT / "openpilot/jetlink_native_authority.py"
-BENCH_PATH = ROOT / "migration/jetlink_adapters_legacy/jetlink_shadow_bench.py"
 
 
 class JetlinkUsbTransportReliability(unittest.TestCase):
@@ -34,18 +33,17 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     self.assertIn("if exc.errno != errno.EINVAL:", source)
     self.assertIn("sendmmsg EINVAL recovered by serial USB UDP retry", source)
 
-  def test_small_payloads_remain_parked_benchmark_only(self):
-    bench = BENCH_PATH.read_text()
-    self.assertIn("choices=(1400,8192,16384,32768,65000)", bench)
-    self.assertIn("1400 is MTU-safe on usb0", bench)
+  def test_small_payload_experiment_is_absent_from_production(self):
+    source = NATIVE_PATH.read_text()
+    self.assertNotIn("choices=(1400", source)
+    self.assertNotIn("IP_MTU_DISCOVER", source)
+    self.assertIn("for group in datagrams(self._frame(msg_type, seq, parts, flags), token, seq):", source)
 
   def test_actual_link_error_is_logged_not_only_last_send_metadata(self):
     live = (ROOT / "jetlink/openpilot/model_state.py").read_text()
-    archived = (ROOT / "migration/jetlink_legacy/openpilot/model_state.py").read_text()
     self.assertIn('send failed: %s; transport=%s', live)
     self.assertIn('totals=self.client.t.send_totals.copy()', live)
     self.assertIn('self._frame_id, exc, getattr(self.client.t, \'last_send\', {})', live)
-    self.assertEqual(live, archived)
 
 
 if __name__ == "__main__":
