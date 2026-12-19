@@ -45,3 +45,16 @@ def validate_capture(directory, model_sha, spec_sha, count):
     expected = {f"{stem}_{i:03d}.npy" for i in range(count)}
     if {p.name for p in directory.glob(f"{stem}_*.npy")} != expected:
       raise ValueError(f"Non-contiguous or stale {stem} files")
+
+
+def validate_ls2_states(spec):
+  """Require three complete, shape-preserving feedback paths before inference or scoring."""
+  pairs = spec.state_pairs
+  if not spec.stateful or len(pairs) != 3:
+    raise ValueError("LS2 requires three recurrent state pairs")
+  if set(pairs.values()) != {k for k in spec.output_shapes if k.startswith('next_')}:
+    raise ValueError("Unpaired LS2 recurrent output")
+  for name, output in pairs.items():
+    dims = tuple(spec.input_shapes[name])
+    if not dims or any(type(n) is not int or n <= 0 for n in dims) or dims != tuple(spec.output_shapes[output]):
+      raise ValueError(f"Incompatible LS2 recurrent shape for {name}")

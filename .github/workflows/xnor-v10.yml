@@ -16,6 +16,8 @@ jobs:
           set -eu
           grep -F 'COMMA_VERSION "1.0"' openpilot/common/version.h
           grep -F 'AGNOS_VERSION="20.8"' launch_env.sh
+          test "$(git rev-parse HEAD:msgq_repo)" = 42554d0a6f1cb2e87238c994760078be36cfdb27
+          test "$(git rev-parse HEAD:tinygrad_repo)" = 9ae5c0bd3d41b172e156ad3298b7be17d9321afe
           test "$(git rev-parse HEAD:panda)" = a797998a582bf61aecfd551851039944c87f0973
           test "$(git rev-parse HEAD:opendbc_repo)" = 6f035f1c761ce31e6c2730835de4e755d8e6527f
           python3 integration/v1/check_register.py

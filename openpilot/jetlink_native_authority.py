@@ -39,6 +39,8 @@ LS2_PIPELINE_MAX_FRAME_LAG = 2
 def _model_spec_checks(spec: Any) -> None:
   """Use the existing V5.9.2 manifest validation, plus native client byte sizes."""
   from openpilot.jetlink_authority import validate_spec, MODEL_HW, REPLY_FLOATS
+  from openpilot.jetlink_frame_audit import validate_ls2_states
+  validate_ls2_states(spec)
   validate_spec(spec.to_dict())
   if tuple(spec.model_hw) != MODEL_HW:
     raise ValueError(f'Pixel LS2 native model geometry changed: {spec.model_hw}')

@@ -572,6 +572,8 @@ def compare(args) -> int:
   if _captured_count(d, "out_ref") != n:
     raise SystemExit("reference outputs missing/incomplete; run reference mode first")
 
+  from openpilot.jetlink_native_authority import _model_spec_checks
+  _model_spec_checks(spec)
   from openpilot.jetlink_frame_audit import validate_capture
   validate_capture(d, LS2_SHA256, spec.sha256, n)
   links = [np.load(d / f"out_link_{i:03d}.npy").reshape(-1) for i in range(n)]

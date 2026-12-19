@@ -4123,18 +4123,6 @@
 +    # Use the native 0.11.2 longitudinal defaults until replay-qualified.
  
      return ret
---- a/opendbc_repo/opendbc/car/tesla/radar_interface.py
-+++ b/opendbc_repo/opendbc/car/tesla/radar_interface.py
-@@ -109,6 +109,9 @@
-       self.pts[i].dRel = msg_a['LongDist']
-       self.pts[i].yRel = msg_a['LatDist']
-       self.pts[i].vRel = msg_a['LongSpeed']
-+      self.pts[i].aRel = msg_a['LongAccel']
-+      self.pts[i].yvRel = msg_b['LatSpeed']
-+      self.pts[i].measured = bool(msg_a['Meas'])
- 
-     ret.points = list(self.pts.values())
-     return ret
 --- a/opendbc_repo/opendbc/car/tesla/teslacan.py
 +++ b/opendbc_repo/opendbc/car/tesla/teslacan.py
 @@ -1,5 +1,60 @@

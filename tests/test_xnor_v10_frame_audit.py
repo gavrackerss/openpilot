@@ -10,6 +10,19 @@ from openpilot.jetlink_frame_audit import inspect_frames, recorded_transport, va
 
 
 class FrameAudit(unittest.TestCase):
+  def test_ls2_recurrent_contract(self):
+    from openpilot.jetlink_frame_audit import validate_ls2_states
+    pairs={f'state_{i}':f'next_state_{i}' for i in range(3)}
+    spec=SimpleNamespace(stateful=True,state_pairs=pairs,input_shapes={n:[1,4,32] for n in pairs},
+                         output_shapes={n:[1,4,32] for n in pairs.values()})
+    validate_ls2_states(spec)
+    for overrides in (dict(stateful=False),dict(state_pairs=dict(list(pairs.items())[:2])),
+                      dict(output_shapes={**spec.output_shapes,'next_extra':[1]}),
+                      dict(output_shapes={**spec.output_shapes,'next_state_0':[1,4,31]}),
+                      dict(input_shapes={**spec.input_shapes,'state_0':[1,0,32]})):
+      with self.assertRaises(ValueError):
+        validate_ls2_states(SimpleNamespace(**{**vars(spec),**overrides}))
+
   def test_single_bad_fifth_frame(self):
     baseline = np.tile(np.arange(50.), (64, 1))
     changed = baseline.copy()
