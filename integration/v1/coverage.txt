@@ -39,7 +39,7 @@
 39 Retired | Extra lane display retired | Native display retained
 40 Host | Exclusive Tesla callbacks and model labels | Exercise full navigation and refresh on hardware
 41 Host | Sound preference tests retain refusal and warnings | Verify sleep alerts and actual audio
-42 Host | 100 simulated camera switching cycles | Count real readers and check for black frames
+42 Host | Fixed four-reader VisionIPC pool retained across 100 simulated switch pairs and an onroad transition; stream switching constructs no readers | Count real readers and check for black frames
 43 Host | OSM persistence and temporary storage accounting | Exercise native download, update, deletion and restart
 44 Host | Cereal download and cancel messages with mocked transport | Verify binary consumption, progress and downstream outputs
 45 Host | Confirmed input age, confidence, lower-only cap and manual return with simulated observations | UK camera producer unavailable, require image and V3 consensus tests
