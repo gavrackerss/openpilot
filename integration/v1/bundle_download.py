@@ -12,6 +12,8 @@ from openpilot.sunnypilot.models.helpers import _bundle_integrity_issues
 from openpilot.common.file_chunker import get_chunk_name, get_manifest_path, open_file_chunked
 
 from openpilot.sunnypilot.models.native_envelope import inspect_envelope
+from openpilot.sunnypilot.models.bundle_stream import read_artifact
+import pickletools
 
 target=sys.argv[2]
 assert target in ('OPM10V3','TSFDOM')
@@ -54,6 +56,14 @@ with tempfile.TemporaryDirectory() as tmp, patch('openpilot.sunnypilot.models.he
           print(target,'plain pickle protocol',magic[1])
         else:
           print(target,'native envelope',inspect_envelope(stream))
+      if name.endswith('.pkl'):
+        with open_file_chunked(root/name) as stream:
+          commands, buffers = read_artifact(stream,artifact.downloadUri.sha256)
+        strings = {v for _,v,_ in pickletools.genops(bytes(commands)) if isinstance(v,str)}
+        expected = {'metadata','run_policy','warp_enqueue','model','policy','vision','input_specs','run','output_specs','input_shapes'}
+        print(target,'runner keys found in opcodes',sorted(strings & expected),'buffers',len(buffers))
+        assert len(buffers)==(344 if target=='OPM10V3' else 380)
+        del commands,buffers
       print('Verified',name,count,'chunks',flush=True)
   issues=_bundle_integrity_issues(bundle)
   assert not issues, issues

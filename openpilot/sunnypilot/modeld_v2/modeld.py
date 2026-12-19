@@ -1,4 +1,4 @@
-"""SunnyPilot downloaded-model runtime adapted to XNOR openpilot 0.11.2.
+"""SunnyPilot downloaded-model runtime for the XNOR 1.0 integration.
 
 Only verified bundles selected by ModelManagerSP reach this process. Stock
 modeld remains a separate manager process and is the fail-closed default.
@@ -24,6 +24,7 @@ from opendbc.car.car_helpers import get_demo_car_params
 from opendbc.car.structs import car
 
 from openpilot.common.file_chunker import open_file_chunked
+from openpilot.sunnypilot.models.bundle_stream import read_artifact
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
@@ -123,8 +124,13 @@ class SunnyPilotModelState:
 
     cloudlog.warning("loading SunnyPilot bundle %s (%s) from %s",
                      self.bundle.internalName, self.bundle.ref, pkl_path)
+    artifact, = [m.artifact for m in self.bundle.models if m.artifact.fileName == os.path.basename(pkl_path)]
     with open_file_chunked(pkl_path) as stream:
-      jits = pickle.load(stream)
+      opcodes, buffers = read_artifact(stream, artifact.downloadUri.sha256)
+    # Only reached for a build-qualified bundle. The hash covers the bytes
+    # actually consumed, including every buffer across chunk boundaries.
+    jits = pickle.loads(opcodes, buffers=buffers)
+    del opcodes, buffers
 
     metadata = jits["metadata"]
     if "model" in metadata:

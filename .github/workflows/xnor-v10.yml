@@ -24,6 +24,7 @@ jobs:
           python3 integration/v1/coverage_check.py
           python3 integration/v1/startup_checks.py
           python3 integration/v1/pipeline_checks.py
+          PYTHONPATH=. python3 integration/v1/stream_checks.py
           python3 integration/v1/panda_recovery_test.py
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
@@ -34,6 +35,8 @@ jobs:
         run: |
           set -eu
           git -C opendbc_repo fetch --depth=1 https://github.com/gavrackerss/opendbc.git 34ddccfefd80ad57d635a98080d3e3652766a1b1
+          git -C panda fetch --no-tags --depth=1 https://github.com/gavrackerss/panda.git d2900687ae9d984acd1ec2ef023677907536fe45
+          python3 integration/v1/dependency_preferences.py
           git -C opendbc_repo restore --source=FETCH_HEAD -- opendbc/car/tesla/legacy_modules
           for f in carcontroller carstate; do
             cp opendbc_repo/opendbc/car/tesla/$f.py opendbc_repo/opendbc/car/tesla/${f}_native_v10.py
