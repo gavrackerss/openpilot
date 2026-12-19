@@ -28,10 +28,12 @@
        CANPacket_t to_send;
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
-@@ -332,6 +332,12 @@
+@@ -332,6 +332,14 @@
    bool tesla_stock_aeb;
    // Only rising edges while controls are not allowed are considered for these systems:
    // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
++  bool hybrid_native_steering;
++  bool hybrid_hold_candidate;
 +  uint32_t hybrid_steer_us;
 +  bool hybrid_observed;
 +  bool hybrid_steer_sample;
@@ -41,7 +43,7 @@
    bool tesla_stock_lkas;
    bool tesla_stock_lkas_prev;
    // Only Summon is currently supported due to Autopark not setting Autopark state properly
-@@ -419,6 +425,8 @@
+@@ -419,6 +427,8 @@
    const safety_hooks *hooks;
  } safety_hook_config;
  
@@ -52,7 +54,7 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,40 @@
+@@ -187,7 +187,45 @@
    return valid;
  }
  
@@ -67,6 +69,7 @@
 +  safety.hybrid_v229_requested = hybrid && ((packet->data[5] & 0x08U) != 0U);
 +  safety.hybrid_observed = hybrid;
 +  if (!hybrid) {
++    safety.hybrid_hold_candidate = false;
 +    safety.hybrid_steer_sample = false;
 +  }
 +  safety.hybrid_seen_us = now;
@@ -81,6 +84,10 @@
 +  if (!safety.hybrid_observed || ((now - safety.hybrid_steer_us) > 20000U)) {
 +    safety.hybrid_steer_sample = false;
 +  }
++  // Observe the 0.11.2 hold window separately from 20 ms sample freshness.
++  if (!safety.hybrid_observed || ((now - safety.hybrid_steer_us) > 60000U)) {
++    safety.hybrid_hold_candidate = false;
++  }
 +  if (age > 250000U) {
 +    safety.hybrid_v229_requested = false;
 +  }
@@ -93,7 +100,30 @@
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -223,6 +256,10 @@
+@@ -208,6 +246,22 @@
+     }
+   }
+ 
++  // Observe handover only. A held sample must never survive a loss of
++  // eligibility. Clearing the veto does not restore an old sample.
++  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++      ((safety_setup.current_safety_param & 0x40U) != 0U)) {
++    if ((msg->addr == 0x488U) && (msg->bus == 2U)) {
++      safety.hybrid_native_steering = !valid || (msg->data_len_code != 4U) ||
++                                      (msg->extended != 0U) || (msg->fd != 0U) ||
++                                      ((msg->data[2] >> 6) != 0U);
++    }
++    if (!valid || !safety.controls_allowed || safety.steering_disengage || safety.brake_pressed ||
++        safety.relay_malfunction || safety.tesla_stock_aeb || safety.hybrid_native_steering) {
++      safety.hybrid_steer_sample = false;
++      safety.hybrid_hold_candidate = false;
++    }
++  }
++
+   return valid;
+ }
+ 
+@@ -223,6 +277,10 @@
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
@@ -104,7 +134,7 @@
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -233,6 +270,24 @@
+@@ -233,6 +291,26 @@
      safety_allowed = safety_setup.current_hooks->tx(msg);
    }
  
@@ -117,11 +147,13 @@
 +      uint32_t sum = 0x88U + 0x04U + msg->data[0] + msg->data[1] + msg->data[2];
 +      safety.hybrid_steer_sample = whitelisted && safety_allowed && !safety.relay_malfunction &&
 +                                   safety.hybrid_observed && safety.controls_allowed &&
-+                                   !safety_setup.tesla_legacy_external_panda &&
++                                   !safety_setup.tesla_legacy_external_panda && !safety.hybrid_native_steering &&
++                                   !safety.steering_disengage && !safety.brake_pressed && !safety.tesla_stock_aeb &&
 +                                   (msg->bus == 0U) && (msg->data_len_code == 4U) &&
 +                                   (msg->extended == 0U) && (msg->fd == 0U) &&
 +                                   (msg->returned == 0U) && (msg->rejected == 0U) &&
 +                                   ((msg->data[2] >> 6) == 1U) && ((sum & 0xFFU) == msg->data[3]);
++      safety.hybrid_hold_candidate = safety.hybrid_steer_sample;
 +      safety.hybrid_steer_us = safety_ts;
 +    }
 +    return false;
@@ -129,7 +161,7 @@
    return !safety.relay_malfunction && whitelisted && safety_allowed;
  }
  
-@@ -272,6 +327,9 @@
+@@ -272,6 +350,9 @@
  }
  
  static void tick_copy(void) {
@@ -139,7 +171,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -429,6 +487,47 @@
+@@ -429,6 +510,47 @@
    return destination_bus;
  }
  

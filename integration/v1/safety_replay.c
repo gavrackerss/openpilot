@@ -89,7 +89,54 @@ static void test_extension_isolation(void) {
   puts("Hybrid template isolation, checksum, expiry and cancellation passed");
 }
 
+static void test_handover(void) {
+  CANPacket_t heartbeat = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
+  CANPacket_t steer = {.addr=0x488, .data_len_code=4, .data={0x40,0,0x41,0x0d}};
+  CANPacket_t idle = {.addr=0x488, .bus=2, .data_len_code=4};
+  CANPacket_t veto[] = {
+    {.addr=0x488, .bus=2, .data_len_code=4, .data={[2]=0x40}},
+    {.addr=0x488, .bus=2, .data_len_code=4, .data={[2]=0x80}},
+    {.addr=0x488, .bus=2, .data_len_code=3},
+    {.addr=0x20a, .data_len_code=8, .data={[0]=8}},
+    {.addr=0x370, .data_len_code=8, .data={[4]=0xc0}},
+    {.addr=0x370, .data_len_code=8, .data={[2]=0x90}},
+  };
+  for (size_t i=0; i<sizeof(veto)/sizeof(veto[0]); ++i) {
+    reset_mode(81);
+    SAFETY_SET(controls_allowed, true);
+    timer_cnt = UINT32_MAX - 10000U;
+    assert(!safety_tx_hook(&heartbeat));
+    assert(!safety_tx_hook(&steer) && safety.hybrid_hold_candidate);
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&idle) && safety.hybrid_steer_sample);
+    ++timer_cnt;
+    assert(safety_rx_hook(&idle) && !safety.hybrid_steer_sample && safety.hybrid_hold_candidate);
+    timer_cnt += 39999U;
+    assert(safety_rx_hook(&idle) && safety.hybrid_hold_candidate);
+    ++timer_cnt;
+    assert(safety_rx_hook(&idle) && !safety.hybrid_hold_candidate);
+    assert(!safety_tx_hook(&steer) && safety.hybrid_steer_sample);
+    (void)safety_rx_hook(&veto[i]);
+    assert(!safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+    (void)safety_rx_hook(&idle);
+    assert(!safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+    assert(safety_states_equal() && !safety_redundancy_fault);
+  }
+  // Separately reproduce the three historical rate rejections, then
+  // verify the measured-angle starting point within the same envelope.
+  for (int sign=-1; sign<=1; sign+=2) {
+    test_steer(7453, sign, 54*sign, false);
+    test_steer(7483, 0, 53*sign, false);
+    test_steer(7500, 0, 53*sign, false);
+    test_steer(7453, 53*sign, 54*sign, true);
+    test_steer(7483, 20*sign, 53*sign, true);
+    test_steer(7500, 0, 20*sign, true);
+  }
+  puts("Hybrid handover expiry, six vetoes, no stale revival and mirrored re-entry tests passed");
+}
+
 int main(void) {
+  test_handover();
   test_extension_isolation();
   test_carrier();
   for (int i=0; i<=200; ++i) {

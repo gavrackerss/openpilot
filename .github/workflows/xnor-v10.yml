@@ -23,7 +23,8 @@ jobs:
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
       - name: Get pinned dependencies
-        run: git submodule update --init --depth 1
+        run: |
+          git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 submodule update --init --depth 1 --jobs 4 || git submodule update --init --depth 1 --jobs 2
       - name: Assemble Tesla host code in disposable checkout only
         run: |
           set -eu
@@ -67,6 +68,7 @@ jobs:
         run: |
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
           .venv/bin/python integration/v1/tesla_probe.py
+          .venv/bin/python integration/v1/tesla_behaviour.py
       - name: Check native XNOR F4 and H7 builds without flashing
         if: always()
         run: |

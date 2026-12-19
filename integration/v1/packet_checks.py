@@ -52,7 +52,7 @@ replay = """
 #include <stdint.h>
 #include <stdbool.h>
 typedef struct { unsigned bus, data_len_code, extended, fd, returned, rejected; uint8_t data[8]; } CANPacket_t;
-struct { uint32_t hybrid_seen_us, hybrid_steer_us; bool hybrid_observed, hybrid_steer_sample, hybrid_v221_requested, hybrid_v229_requested; } safety;
+struct { uint32_t hybrid_seen_us, hybrid_steer_us; bool hybrid_hold_candidate, hybrid_observed, hybrid_steer_sample, hybrid_v221_requested, hybrid_v229_requested; } safety;
 """ + observer + """
 int main(void) {
   CANPacket_t p = {.data_len_code=8};
