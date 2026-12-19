@@ -66,6 +66,7 @@ jobs:
       - name: Check offline warp and host imports
         run: |
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
+          .venv/bin/python -m unittest discover -v -s tests -p 'test_xnor*.py'
           .venv/bin/python tests/test_xnor_v10_warp.py
           .venv/bin/python tests/test_xnor_v10_frame_audit.py
           .venv/bin/python tools/ls2_recorded_parity.py compare --help
