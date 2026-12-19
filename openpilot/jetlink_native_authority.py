@@ -512,9 +512,12 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
       lag_frames = None
       if events:
         latest = events[-1]
-        lag_frames = max(0, self._frame_id - latest.frame_id)
-        if lag_frames > LS2_PIPELINE_MAX_FRAME_LAG:
+        lag_frames = self._frame_id - latest.frame_id
+        if not 0 <= lag_frames <= LS2_PIPELINE_MAX_FRAME_LAG:
+          # Setting behind alone still publishes this result. The joining
+          # wrapper reruns the same camera frame locally on an exception.
           self.behind = f'reply lag {lag_frames} frames in live LS2 pipeline'
+          raise RuntimeError(self.behind)
         self.trips.record(latest.observed_s, latest.total_us)
       else:
         self.trips.record(LS2_HOLD_FRAME_S, self.client.last_timings[2])

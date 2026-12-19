@@ -21,6 +21,7 @@ jobs:
           python3 integration/v1/check_register.py
           python3 integration/v1/coverage_check.py
           python3 integration/v1/startup_checks.py
+          python3 integration/v1/pipeline_checks.py
           python3 integration/v1/panda_recovery_test.py
           python3 -m compileall -q openpilot/selfdrive/ui openpilot/sunnypilot jetlink
           python3 tests/test_xnor_v0112_pandad_safety_recovery.py
@@ -73,6 +74,9 @@ jobs:
           export PYTHONPATH="$PWD:$PWD/opendbc_repo:$PWD/msgq_repo:$PWD/tinygrad_repo"
           .venv/bin/python integration/v1/tesla_probe.py
           .venv/bin/python integration/v1/tesla_behaviour.py
+          git fetch --no-tags --depth=1 origin 122dc2ce03c5d0591d742be07c4ba0c76ec77980
+          git show 122dc2ce03c5d0591d742be07c4ba0c76ec77980:openpilot/selfdrive/controls/lib/longitudinal_planner.py > "$RUNNER_TEMP/previous_planner.py"
+          .venv/bin/python integration/v1/planner_checks.py "$RUNNER_TEMP/previous_planner.py"
       - name: Check native XNOR F4 and H7 builds without flashing
         if: always()
         run: |

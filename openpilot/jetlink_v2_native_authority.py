@@ -308,9 +308,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       lag_frames = None
       if events:
         latest = events[-1]
-        lag_frames = max(0, self._frame_id - latest.frame_id)
-        if lag_frames > V2_PIPELINE_MAX_FRAME_LAG:
+        lag_frames = self._frame_id - latest.frame_id
+        if not 0 <= lag_frames <= V2_PIPELINE_MAX_FRAME_LAG:
+          # Setting behind alone still publishes this result. The joining
+          # wrapper reruns the same camera frame locally on an exception.
           self.behind = f'reply lag {lag_frames} frames in live CTM pipeline'
+          raise RuntimeError(self.behind)
         self.trips.record(latest.observed_s, latest.total_us)
       else:
         # Keep trip accounting aligned with model frames. For a stale cycle,
