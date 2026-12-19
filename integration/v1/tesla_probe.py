@@ -40,6 +40,8 @@ def main():
         if model == CAR.TESLA_MODEL_S_HW2:
           from steering_checks import check_legacy
           check_legacy(ci.CC)
+          from interface_cycles import check_cycles
+          check_cycles(ci)
         assert ci.CS is not None and ci.CC is not None
         assert ci.can_parsers and all(p.dbc_name for p in ci.can_parsers.values())
         results[str(model)] = {

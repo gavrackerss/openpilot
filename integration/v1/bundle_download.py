@@ -62,6 +62,10 @@ with tempfile.TemporaryDirectory() as tmp, patch('openpilot.sunnypilot.models.he
         strings = {v for _,v,_ in pickletools.genops(bytes(commands)) if isinstance(v,str)}
         expected = {'metadata','run_policy','warp_enqueue','model','policy','vision','input_specs','run','output_specs','input_shapes'}
         print(target,'runner keys found in opcodes',sorted(strings & expected),'buffers',len(buffers))
+        import re
+        keys=sorted(k for k in strings if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,42}',k) and
+                    any(part in k.lower() for part in ('warp','frame','enqueue','camera','policy','image','queue','model','jit','spec','input','output')))
+        print(target,'image and policy symbols',keys[:100])
         assert len(buffers)==(344 if target=='OPM10V3' else 380)
         del commands,buffers
       print('Verified',name,count,'chunks',flush=True)

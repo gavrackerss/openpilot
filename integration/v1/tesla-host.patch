@@ -3696,7 +3696,7 @@
      ret.steeringAngleDeg = -epas_status["EPAS_internalSAS"]
      ret.steeringRateDeg = -cp_chassis.vl["STW_ANGLHP_STAT"]["StW_AnglHP_Spd"]
      ret.steeringTorque = -epas_status["EPAS_torsionBarTorque"]
-@@ -169,31 +1571,118 @@
+@@ -169,31 +1571,115 @@
      ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)
  
      eac_status = self.can_defines["EPAS_sysStatus"]["EPAS_eacStatus"].get(int(epas_status["EPAS_eacStatus"]), None)
@@ -3776,33 +3776,30 @@
 +    # XNOR Option 1: decode CSA curvature off the party parser (zero extra socket/deserialize).
 +    self._decode_csa(cp_party)
 +
++    # Unseen parsers contain zero-valued signals. Zero is also a valid
++    # first detent, so require a timestamp before interpreting the byte.
++    ret.followDistanceS = 255
++    self.cruise_distance = 255
 +    stw = None
-+    stw_bus = None
 +    for bk in (Bus.party, Bus.chassis, Bus.pt, Bus.ap_party, Bus.ap_pt):
-+      _cp = can_parsers.get(bk)
-+      if _cp is None:
++      parser = can_parsers.get(bk)
++      if parser is None:
 +        continue
-+      try:
-+        stw = _cp.vl["STW_ACTN_RQ"]
-+        stw_bus = int(getattr(_cp, "bus", CANBUS.party))
-+        break
-+      except KeyError:
++      if not parser.ts_nanos.get("STW_ACTN_RQ", {}).get("DTR_Dist_Rq", 0):
 +        continue
++      stw = parser.vl["STW_ACTN_RQ"]
++      break
 +    if stw is not None:
 +      self.msg_stw_actn_req = copy.copy(stw)
-+      # Never transmit on CANBUS.radar (bus 1). Keep TX on CANBUS.party to avoid CAN errors.
 +      self.stw_actn_bus = int(CANBUS.party)
 +      self.cruise_buttons = int(stw.get("SpdCtrlLvr_Stat", 0))
-+      # Unity parity: publish followDistanceS from stalk distance setting (DTR_Dist_Rq).
-+      ret.followDistanceS = 255
-+      try:
-+        dtr = stw.get("DTR_Dist_Rq", 255)
-+        self.cruise_distance = int(dtr) if dtr is not None else 255
-+        if self.cruise_distance != 255:
-+          # pos1=0, pos2=33, pos3=66, pos4=100, pos5=133, pos6=166, pos7=200, SNA=255
-+          ret.followDistanceS = int(self.cruise_distance / 33)
-+      except Exception:
-+        self.cruise_distance = 255
++      # Accept only the seven detents named in the Tesla DBC.
++      # Reserved values must not silently select a shorter gap.
++      positions = (0, 33, 66, 100, 133, 166, 200)
++      dtr = stw.get("DTR_Dist_Rq")
++      if dtr in positions:
++        self.cruise_distance = int(dtr)
++        ret.followDistanceS = positions.index(dtr)
 +
 +      raw_ts = int(stw.get("TurnIndLvr_Stat", 0))
 +      self.turnSignalStalkState = self._filter_virtual_turn_stalk(raw_ts)
@@ -3826,7 +3823,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_defines["DI_torque2"]["DI_gear"].get(int(cp_chassis.vl["DI_torque2"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -202,12 +1691,17 @@
+@@ -202,12 +1688,17 @@
      ret.doorOpen = any((self.can_defines["GTW_carState"][door].get(int(cp_chassis.vl["GTW_carState"][door]), "OPEN") == "OPEN") for door in DOORS)
  
      # Blinkers
@@ -3850,7 +3847,7 @@
  
      # Seatbelt
      if self.CP.flags & TeslaLegacyParams.NO_SDM1:
-@@ -215,34 +1709,188 @@
+@@ -215,34 +1706,188 @@
      else:
        ret.seatbeltUnlatched = cp_chassis.vl["SDM1"]["SDM_bcklDrivStatus"] != 1
  
