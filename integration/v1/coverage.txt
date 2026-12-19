@@ -47,4 +47,4 @@
 47 Host | Native fingerprint and firmware order, unseen events, passive startup, failed init and recovery | Verify physical cold boot and handshake timing
 48 Host | Dual-Panda recovery simulation and compiled pandad | Exercise physical USB and SPI recovery
 49 Host | Exact Panda, opendbc, Tinygrad and msgq pins; native and patched MCU builds; exact 0.11.2 custom schema, union ordinals, five service contracts, executable modes and shell syntax | Confirm AGNOS packaging and ABI on device
-50 Host | Five historical files restored temporarily and verified, 53 old test and tool paths mapped; all 43 retained XNOR tests run by CI, including Jetlink tests rebased onto live 0.10.4 contracts without deleted migration snapshots | Review history conflicts, revalidate combined tree and rehearse full rollback
+50 Host | Full 0.11.2 rollback archive restored with 1,499 tracked blobs and six exact gitlinks without moving a ref; 53 old paths mapped; all 43 retained XNOR tests run by CI | Review remaining history conflicts, revalidate the final combined tree and rehearse rollback on the device
