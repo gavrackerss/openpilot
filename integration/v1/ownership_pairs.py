@@ -41,3 +41,45 @@ if __name__ == '__main__':
   assert compare([(1,True,a)],[(0,True,b),(2,True,b)])['ambiguous']==1
   assert compare([(0,True,a),(2,True,a)],[(0,True,b)])['unpaired_main']==1
   print('Independent counters, data disagreement, skew, ambiguous and missing partners passed')
+
+
+def reconcile_requests(main, pt, tolerance_us=12000):
+  """Offline joint eligibility by original send event, never inferred from receipt order.
+
+  Records are (send timestamp, carrier timestamp, selected payload), in unwrapped
+  microseconds. Include only individually eligible outputs. No physical TX path.
+  """
+  if not 0 <= tolerance_us <= 12000:
+    raise ValueError('invalid skew tolerance')
+  groups = {}
+  for side, stream in enumerate((main, pt)):
+    for sent, carrier, body in stream:
+      groups.setdefault(sent, ([], []))[side].append((carrier, body))
+  decisions = {}
+  for sent, (chassis, powertrain) in groups.items():
+    if len(chassis)>1 or len(powertrain)>1:
+      reason = 'ambiguous'
+    elif not chassis or not powertrain:
+      reason = 'main_only' if chassis else 'pt_only'
+    else:
+      (ta, a), (tb, b) = chassis[0], powertrain[0]
+      if not (0 <= ta-sent <= 40000 and 0 <= tb-sent <= 40000):
+        reason = 'expired'
+      elif abs(ta-tb)>tolerance_us:
+        reason = 'skew'
+      elif len(a)!=8 or len(b)!=8 or a[:6]!=b[:6] or (a[6]^b[6]) & 31:
+        reason = 'different_request'
+      else:
+        reason = 'both_op'
+    decisions[sent] = reason
+  return decisions
+
+
+if __name__ == '__main__':
+  candidate = (0,10000,a)
+  for other, outcome in [((0,22000,b),'both_op'),((0,22001,b),'skew'),((0,40001,b),'expired'),
+                         ((0,-1,b),'expired'),((0,10000,c),'different_request'),((0,10000,b[:7]),'different_request')]:
+    assert reconcile_requests([candidate],[other])=={0:outcome}
+  assert reconcile_requests([candidate],[candidate,candidate])=={0:'ambiguous'}
+  assert reconcile_requests([candidate],[(1,10000,b)])=={0:'main_only',1:'pt_only'}
+  print('Same-send comparison, duplicate, timing, partial and inconsistent ownership checks passed')

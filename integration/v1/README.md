@@ -107,3 +107,9 @@ The session selector verifies hashes and restricts downloaded execution to a bui
 5. The old fork and 1.0 have divergent histories. Compare the final intended tree with xnor-dev before merging. Preserve any intervening work and review every file removal. Do not force-push the production branch.
 
 [Desktop verification](https://github.com/gavrackerss/openpilot/actions/runs/50338652308) constructed the Model S HW2 and Model Y interfaces with six and two CAN parsers respectively. It passed the dual-Panda simulated observer, isolated host logic, native XNOR F4/H7 and messaging builds. Its sound test still used the older warningImmediate name. The replacement checks both system and user warnings and preAlert.
+
+### Matching the original longitudinal request
+
+Matching by the microsecond timestamp of the outgoing host request resolves the apparent 14 payload differences above. All 14 compared successive requests. On the same three historical segments the two independent simulated Pandas selected 1,595 common requests. All agreed on command data, with at most 11,937 microseconds between carrier timestamps. The offline comparison excludes all 168 chassis-only and 139 powertrain-only requests. The operating firmware cannot infer that agreement from its own clock.
+
+Of the 209 opposite decisions in the nearest-time diagnostic, 201 reached the carrier interval check outside the 20–60 ms window and eight encountered a readiness veto. Log timestamps can group multiple arrivals. This does not establish wire timing. Keep the cadence checks and physical cutover blocked. The simulator never transmits a reconstructed packet.

@@ -30,3 +30,34 @@ def check_cycles(ci):
   assert isinstance(templates,list)
   assert structs.CarControl(actuators=output).to_bytes()
   print('HW2 parser, cold start, all DTR positions, reserved inputs, HSO threshold and disabled update passed')
+
+  # Drive the controller and real DBC packer. Inject sensor values directly
+  # to isolate handback scheduling from the separate HSO timeout tests.
+  from unittest.mock import patch
+  from opendbc.car.tesla.values import STEER_THRESHOLD
+  cc, cs = ci.CC, ci.CS
+  cc._cached_hybrid_native_ap=True
+  cc._cached_autopilot_disabled=False
+  cc._vtb=True
+  cs.hands_on_level=0
+  cs.eac_error_code_raw=0
+  command=structs.CarControl(enabled=True,latActive=True)
+  command.actuators.steeringAngleDeg=1.
+  cc.frame=100
+  with patch.object(cs.hso_controller,'update_stat',return_value=False):
+    for tick in range(66):
+      native=tick<8
+      cs.eac_status_raw=4 if 8<=tick<12 else 2
+      cs.physical_steer_torque=0. if tick>=60 else -STEER_THRESHOLD/2
+      cs.out=structs.CarState(vEgo=5.,vEgoRaw=5.,stockLkas=native,steeringAngleDeg=-1.,
+                             steeringPressed=tick==55,steerFaultTemporary=tick==62).as_reader()
+      result, frames=cc.update(command.as_reader(),cs,now+tick*10000000)
+      steer=[data for addr,data,bus in frames if addr==0x488 and bus==0]
+      assert not any(addr==0x239 for addr,_,_ in frames)
+      expected=tick>=36 and tick%2==0 and tick<62
+      assert len(steer)==int(expected),(tick,cc._v212_epas_good_frames,len(steer))
+      if expected:
+        target=-1. if tick in (36,56) else (0. if tick<60 else 1.)
+        assert abs(result.steeringAngleDeg-target)<1e-5,(tick,result.steeringAngleDeg,target)
+        assert steer[0][2]>>6==1 and (sum(steer[0][:3])+0x8c)&255==steer[0][3]
+  print('66 HW2 controller cycles with native release, EPAS qualification, torque blend, odd-cycle override and fault passed')
