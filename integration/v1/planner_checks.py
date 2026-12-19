@@ -60,7 +60,8 @@ for k in [-.045,.045]:
     cap=guard.update(straight['modelV2'],10.,True)
   assert cap is None and offset==0.
   straight['modelV2'].position.x=12*t
-  assert boost.update(straight,.7,offset)>.7
+  recovery=[boost.update(straight,.7,offset) for _ in range(30)]
+  assert recovery[0]==.7 and recovery[-1]>.7 and np.all(np.diff(recovery)>=0)
   boost.reset()
   assert boost.bias_filter.x==0.
 print('Mirrored bend confirmation, bypass, pedal override, straight release and boost suppression passed')

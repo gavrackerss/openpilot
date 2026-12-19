@@ -76,6 +76,8 @@ jobs:
           .venv/bin/python integration/v1/tesla_behaviour.py
           git fetch --no-tags --depth=1 origin 122dc2ce03c5d0591d742be07c4ba0c76ec77980
           git show 122dc2ce03c5d0591d742be07c4ba0c76ec77980:openpilot/selfdrive/controls/lib/longitudinal_planner.py > "$RUNNER_TEMP/previous_planner.py"
+          python3 integration/v1/history_check.py "$RUNNER_TEMP/previous_planner.py"
+          .venv/bin/python integration/v1/sensor_checks.py
           .venv/bin/python integration/v1/planner_checks.py "$RUNNER_TEMP/previous_planner.py"
       - name: Check native XNOR F4 and H7 builds without flashing
         if: always()

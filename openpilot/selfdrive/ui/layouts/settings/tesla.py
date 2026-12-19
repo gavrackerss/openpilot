@@ -57,9 +57,9 @@ class TeslaLayout(XnorPanel):
                             description=self._alc_delay_desc, callback=self._show_alc_delay))
 
     for title, description, key, exclusive in (
-      ("Radar Upside Down", "Use if your Tesla radar is mounted upside down.",
+      ("Radar Upside Down", "Saved preference only. This build uses the native radar orientation.",
        "TinklaUseTeslaRadarUpsideDown", None),
-      ("Ignore Radar SGU Error", "Ignore SGU hardware fail on Tesla radar.",
+      ("Ignore Radar SGU Error", "Saved preference only. SGU hardware faults remain active.",
        "TinklaTeslaRadarIgnoreSGUError", None),
       ("Legacy AEB warning preference", "Saved for compatibility. Stock emergency braking retains priority.",
        "TinklaIgnoreStockAeb", None),
@@ -78,7 +78,7 @@ class TeslaLayout(XnorPanel):
        )),
        "TinklaAutosteer247Test", None),
       ("Tesla VTB Steering",
-       "Saved preference only. Virtual torque blending has not been verified on 1.0.",
+       "Saved preference only. This build does not apply torque blending.",
        "XnorTeslaVirtualTorqueBlending", None),
       ("Mute Engage/Disengage Sounds", "Disables the start and stop sounds.",
        "TinklaDisableStartStopSounds", None),
@@ -127,7 +127,7 @@ class TeslaLayout(XnorPanel):
 
   @staticmethod
   def _radar_offset_desc() -> str:
-    return "Adjusts Tesla radar longitudinal offset (meters)."
+    return "Saved offset in metres. The current radar interface uses native distances."
 
   @staticmethod
   def _speed_limit_offset_desc() -> str:
