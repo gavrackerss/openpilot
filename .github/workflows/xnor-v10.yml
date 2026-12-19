@@ -113,6 +113,7 @@ jobs:
           .venv/bin/python tests/test_xnor_jetlink_selection.py
           .venv/bin/python integration/v1/preference_checks.py
           .venv/bin/python integration/v1/runner_checks.py
+          .venv/bin/python integration/v1/packed_checks.py
           export SCALE=1.0 LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a .venv/bin/python -X faulthandler -u - <<'PY'
           from openpilot.selfdrive.ui.layouts.settings import models, tesla, osm

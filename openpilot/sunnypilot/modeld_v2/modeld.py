@@ -25,6 +25,7 @@ from opendbc.car.structs import car
 
 from openpilot.common.file_chunker import open_file_chunked
 from openpilot.sunnypilot.models.bundle_stream import read_artifact
+from openpilot.sunnypilot.modeld_v2.packed_runtime import make_packed_queues, run_packed
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
@@ -133,6 +134,17 @@ class SunnyPilotModelState:
     del opcodes, buffers
 
     metadata = jits["metadata"]
+    camera_jits = jits.get((cam_w, cam_h))
+    self.packed = callable(camera_jits) and callable(jits.get("run_policy"))
+    self.warp_device = metadata.get("warp_dev", Device.DEFAULT) if self.packed else Device.DEFAULT
+    if self.packed:
+      self.warp_enqueue = camera_jits
+      self.run_policy = jits["run_policy"]
+    elif isinstance(camera_jits, dict):
+      self.run_policy = camera_jits["run_policy"]
+      self.warp_enqueue = camera_jits["warp_enqueue"]
+    else:
+      raise ValueError(f"Unsupported SunnyPilot camera layout for {cam_w}x{cam_h}")
     if "model" in metadata:
       self.combined_type = "supercombo"
       model_meta = metadata["model"]
@@ -141,12 +153,15 @@ class SunnyPilotModelState:
       self.policy_keys = []
       self.vision_input_names = [k for k in model_meta["input_shapes"] if "img" in k]
       frame_skip = derive_frame_skip({}, model_meta["input_shapes"])
-      self.input_queues, self.npy = make_supercombo_input_queues(model_meta["input_shapes"], frame_skip, Device.DEFAULT)
+      if self.packed:
+        self.input_queues, self.npy = make_packed_queues(model_meta["input_shapes"], frame_skip, Device.DEFAULT, True)
+      else:
+        self.input_queues, self.npy = make_supercombo_input_queues(model_meta["input_shapes"], frame_skip, Device.DEFAULT)
       # Older v17 supercombos use MHP plan heads; current Gen12 bundles do not.
       self.parser = CurrentParser() if self.generation >= 12 else LegacyCombinedParser()
     else:
       vision_meta = metadata["vision"]
-      self.policy_keys = [k for k in metadata if k != "vision"]
+      self.policy_keys = [k for k in metadata if k not in ("vision", "warp_dev")]
       if not self.policy_keys:
         raise ValueError("SunnyPilot split bundle contains no policy metadata")
       self.combined_type = "split" if self.policy_keys == ["policy"] else "multi_policy"
@@ -156,8 +171,12 @@ class SunnyPilotModelState:
       first_policy = metadata[self.policy_keys[0]]
       self.vision_input_names = [k for k in vision_meta["input_shapes"] if "img" in k]
       frame_skip = derive_frame_skip(vision_meta["input_shapes"], first_policy["input_shapes"])
-      self.input_queues, self.npy = make_split_input_queues(
-        vision_meta["input_shapes"], first_policy["input_shapes"], frame_skip, Device.DEFAULT)
+      if self.packed:
+        shapes = {**vision_meta["input_shapes"], **first_policy["input_shapes"]}
+        self.input_queues, self.npy = make_packed_queues(shapes, frame_skip, Device.DEFAULT, False)
+      else:
+        self.input_queues, self.npy = make_split_input_queues(
+          vision_meta["input_shapes"], first_policy["input_shapes"], frame_skip, Device.DEFAULT)
       self.parser = SplitParser()
 
     if len(self.vision_input_names) < 1:
@@ -173,16 +192,13 @@ class SunnyPilotModelState:
     nv12 = get_nv12_info(cam_w, cam_h)
     self.frame_buf_params = dict.fromkeys(self.vision_input_names, nv12)
 
-    camera_jits = jits.get((cam_w, cam_h))
-    if camera_jits is None:
-      raise ValueError(f"SunnyPilot PKL has no JIT for camera resolution {cam_w}x{cam_h}")
-    self.run_policy = camera_jits["run_policy"]
-    self.warp_enqueue = camera_jits["warp_enqueue"]
-
     road_name = next((k for k in self.vision_input_names if "big" not in k), self.vision_input_names[0])
     yuv_size = self.frame_buf_params[road_name][3]
-    blank = Tensor(np.zeros(yuv_size, dtype=np.uint8), device=Device.DEFAULT).contiguous().realize()
-    self.warp_enqueue(**self.input_queues, frame=blank, big_frame=blank)
+    blank = Tensor(np.zeros(yuv_size, dtype=np.uint8), device=self.warp_device).contiguous().realize()
+    if self.packed:
+      run_packed(self.warp_enqueue, self.run_policy, self.input_queues, blank, blank, True)
+    else:
+      self.warp_enqueue(**self.input_queues, frame=blank, big_frame=blank)
 
   def _slice(self, raw: np.ndarray, slices: dict) -> dict[str, np.ndarray]:
     return {k: raw[np.newaxis, v] for k, v in slices.items()}
@@ -194,17 +210,18 @@ class SunnyPilotModelState:
       yuv_size = self.frame_buf_params[key][3]
       cache_key = (key, ptr)
       if cache_key not in self.blob_cache:
-        self.blob_cache[cache_key] = Tensor.from_blob(ptr, (yuv_size,), dtype="uint8", device=Device.DEFAULT)
+        self.blob_cache[cache_key] = Tensor.from_blob(ptr, (yuv_size,), dtype="uint8", device=self.warp_device)
       self.full_frames[key] = self.blob_cache[cache_key]
 
-    desire = inputs[self.desire_key]
+    desire = inputs[self.desire_key].copy()
     # Exact final 0.11.1 SunnyPilot semantics: clear the 'none' desire before
-    # edge encoding and do not feed action_t into the local compiled bundle.
+    # edge encoding. Only the packed path consumes action_t when declared.
     desire[0] = 0
     self.npy[self.desire_key][:] = np.where(desire - self.prev_desire > .99, desire, 0)
     self.prev_desire[:] = desire
 
-    for key in ("traffic_convention", "lateral_control_params"):
+    scalars = ("traffic_convention", "lateral_control_params")
+    for key in scalars + (("action_t",) if self.packed else ()):
       if key in self.npy and key in inputs:
         self.npy[key][:] = inputs[key]
 
@@ -213,14 +230,21 @@ class SunnyPilotModelState:
     self.npy["tfm"][:, :] = transforms[road_key].reshape(3, 3)
     self.npy["big_tfm"][:, :] = transforms[wide_key].reshape(3, 3)
 
-    if prepare_only:
-      self.warp_enqueue(**self.input_queues, frame=self.full_frames[road_key], big_frame=self.full_frames[wide_key])
+    main, wide = self.full_frames[road_key], self.full_frames[wide_key]
+    if self.packed:
+      raw_outputs = run_packed(self.warp_enqueue, self.run_policy, self.input_queues, main, wide, prepare_only)
+      if prepare_only:
+        return None
+    elif prepare_only:
+      self.warp_enqueue(**self.input_queues, frame=main, big_frame=wide)
       return None
-
-    raw_outputs = self.run_policy(**self.input_queues, frame=self.full_frames[road_key], big_frame=self.full_frames[wide_key])
+    else:
+      raw_outputs = self.run_policy(**self.input_queues, frame=main, big_frame=wide)
 
     if self.combined_type == "supercombo":
       raw = raw_outputs.numpy().flatten()
+      if "prev_feat" in self.npy:
+        self.npy["prev_feat"][:] = raw[self.output_slices["hidden_state"]]
       return self.parser.parse_outputs(self._slice(raw, self.output_slices))
 
     vision_raw = raw_outputs[0].numpy().flatten()

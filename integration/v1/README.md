@@ -12,6 +12,10 @@ Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and
 
 ### Offline evidence and unresolved differences
 
+[Dependency and buffer audit](https://github.com/gavrackerss/openpilot/actions/runs/50469518786) checked the pinned Panda and opendbc trees on both sides. The only torque-blending text hits were a Toyota comment and generic test commentary. No Tesla implementation was identified, so the preference remains inactive. [HW2 parser run](https://github.com/gavrackerss/openpilot/actions/runs/50469744935) exercised initial unknown distance, every named detent and reserved values, the hands threshold and a disabled actuator update. All 1,840 actual bus-zero stalk samples from the three historical segments had raw distance zero. Those samples establish the first detent only.
+
+The v23 OPM10V3 and TSFDOM files contain 344 and 380 protocol-5 buffers, respectively. The [SunnyPilot compiler layout](https://github.com/sunnypilot/sunnypilot/commit/6135084c941d4d947dd90c78326a557c3c857f89) uses separate warp and packed policy calls. The old per-camera dictionary remains a distinct path. The reference job compares the original comma ONNX heads and the 1.0 split parser on synthetic NV12 input. This tests parsing independently of the downloaded Tinygrad binaries, which remain unqualified. The runner allowlist is still empty.
+
 [CI on f6e6f86](https://github.com/gavrackerss/openpilot/actions/runs/50467110189) passed the compiled planner, radar, HSO, V229, private carrier, Jetlink fault injection and actual OPM10V3 download checks. CI never unpickles the downloaded weights. A digest match does not prove that QCOM can run them.
 
 - The 0.11.2 reference and this branch both contain the virtual torque preference in the main UI and Params registry. No main-tree driving consumer was found. The radar offset, inversion and SGU suppression preferences are also unverified. The active radar interface retains native fault reporting. Removed three obsolete RadarPoint assignments that crashed when a point was tracked.

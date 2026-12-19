@@ -1,7 +1,7 @@
 01 Host | Eight persistent configurations and mutual exclusion | Confirm physical TACC and steering handback
 02 Replay | Host encoder, private carrier rejection, timer wrap and malformed packets | Qualify ownership on both Pandas
 03 Replay | 3798 eligible observations after simulated measured-angle restart and VM ramp, ten disabled rejections unchanged | Reproduce on synchronized host inputs and verify actual handback
-04 Replay | Sustained HSO, 149 and 150 frame delay, angle and stalk extensions, EPAS vetoes | Check raw hands threshold, failed rearm and physical override
+04 Replay | Sustained HSO, 149 and 150 frame delay, angle and stalk extensions, EPAS vetoes | Check failed rearm and physical override after the synthetic hands threshold sweep
 05 Host | Tap, blind spot, timeout and one-lane scenarios | Check other brands and simultaneous stalk events
 06 Replay | 512 readiness combinations and 64 route combinations | Verify native handback on recorded paired streams with indicator hold
 07 Open | No cluster rendering test | Compare IC status, line quality and suppression to native AP
@@ -12,7 +12,7 @@
 12 Replay | 32 ownership combinations, V229 standstill priming, cancel, pedals, bad inputs and both counters | Check genuine template cadence, ownership and complete handback
 13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
 14 Host | Manual release, gas veto, one-second latch and bounded retries | Verify actual native resume acceptance
-15 Host | Seven following distances through both compiled MPC branches, invalid fallback | Confirm first CAN sample and actual stalk transitions
+15 Host | Full HW2 parser, unknown before first sample, seven exact detents, reserved fallback and both MPC branches | Verify physical stalk transitions and stale CAN behaviour
 16 Host | SET transitions, 700 ms cutoff and missing cruise value cases | Confirm driver ceiling and instrument cluster over a drive
 17 Host | Speed offsets in both units, manual return to automatic, second bus, lower-only camera input | Check full map arbitration and actual display
 18 Host | Triple-pull timing, latch, preset and temporary file reset | Check interaction with manual presets on device
@@ -21,8 +21,8 @@
 21 Host | Native AccelBoost suppression and filtered recovery, no second DEC planner | Compare real CTM and LS2 input traces and V232 release
 22 Host | Mirrored synthetic curves and exits against original 0.11.2 turn guard, different response confirmed | Compare actual model outputs and map interaction before selecting a guard
 23 Host | Scarab LFS identity, Chestnut disabled, mocked detection and retry | Verify Scarab cold boot with and without a phone. Springbok is excluded
-24 Host | Real OPM10V3 download, separate catalogue versions, missing-file rejection and failed refresh preservation | Test on-device selection, favourites, manager download and cache clearing
-25 Host | Split and combined queue allocation, action extraction and wrapper exit | Run a verified downloaded bundle on target QCOM
+24 Host | Real OPM10V3 and TSFDOM downloads, separate catalogue versions, missing-file rejection and failed refresh preservation | Test on-device selection, favourites, manager download and cache clearing
+25 Host | Protocol-5 buffer reading, packed split and combined dispatch, original split ONNX parser comparison and wrapper exit | Run a verified downloaded bundle on target QCOM
 26 Host | Bundle selection, session latch and fallback | Repeat actual ignition cycles and watch for a logo hang
 27 Host | CTM, LS2, off and failed selection cases | Verify new per-engine qualification and parked exclusions
 28 Host | LS2 requires three complete recurrent pairs with matching shapes, CTM queued graph checks | Confirm actual Pixel manifest, APK, Tensor G6 NPU and runtime telemetry
