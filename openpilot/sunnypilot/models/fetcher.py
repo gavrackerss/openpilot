@@ -211,7 +211,7 @@ class ModelFetcher:
       return False
     if str(bundle.get("runner")) != "tinygrad" or str(bundle.get("generation")) != "12":
       return False
-    return bool(bundle.get("is_20hz"))
+    return bundle.get("is_20hz") is True
 
   def get_available_bundles(self) -> list[custom.ModelManagerSP.ModelBundle]:
     """Qualcomm-class model picker: every compatible standard model + fallback.
@@ -254,7 +254,8 @@ class ModelFetcher:
 
     active_raw = self.params.get("ModelManager_ActiveBundle") or {}
     active_ref = active_raw.get("ref") if isinstance(active_raw, dict) else None
-    active_legacy = next((b for b in legacy_all if b.ref == active_ref), None)
+    active_legacy = next((b for b in legacy_all if b.ref == active_ref and
+                          active_raw.get("minimumSelectorVersion") == b.minimumSelectorVersion), None)
 
     modern_raw = modern_data.get("bundles", []) if isinstance(modern_data, dict) else []
     compatible_data = {"bundles": [b for b in modern_raw if self._compatible_small_model(b)]}
@@ -272,10 +273,11 @@ class ModelFetcher:
         refs.add(bundle.ref)
 
     for preserved in (legacy_fallback, active_legacy):
-      if preserved is not None and preserved.ref not in refs:
+      if preserved is not None and not any((item.ref, item.minimumSelectorVersion) ==
+                                            (preserved.ref, preserved.minimumSelectorVersion) for item in result):
         # Preserve its original index and *all* artifact metadata unchanged.
         result.append(preserved)
-        refs.add(preserved.ref)
+
     return result
 
 if __name__ == "__main__":

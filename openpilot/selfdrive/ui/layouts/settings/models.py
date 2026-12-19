@@ -34,8 +34,8 @@ class ModelsLayout(XnorPanel):
     super().__init__()
 
     self._runtime = text_item(
-      "Onroad model runtime", "Stock modeld",
-      description="Only native modeld runs during the 1.0 integration.",
+      "Native driving model", "Scarab / Springbok",
+      description="Scarab runs on-device. Springbok requires Chestnut. A saved selection does not activate a custom model in this integration build.",
     )
     self._downloaded = text_item(
       "Saved model", "Native 1.0",
@@ -118,7 +118,7 @@ class ModelsLayout(XnorPanel):
     else:
       self._downloaded.action_item.set_text("Native 1.0")
 
-    runtime = "Native 1.0 modeld"
+    runtime = "Springbok" if self._params.get_bool("ChestnutActive") else "Scarab"
     self._runtime.action_item.set_text(runtime)
     jetlink_choice = normalize_jetlink(self._params.get(JETLINK_PARAM))
     self._jetlink_runtime.action_item.set_text(JETLINK_LABELS[jetlink_choice])
@@ -223,17 +223,20 @@ class ModelsLayout(XnorPanel):
       )
       if not label:
         continue
+      if bundle.minimumSelectorVersion == 15:
+        label = f"{label} [legacy v17]"
       if label in refs:
         label = f"{label} [{bundle.index}]"
       options.append(label)
-      refs[label] = (bundle.ref, int(bundle.index))
+      refs[label] = (bundle.ref, int(bundle.index), int(bundle.minimumSelectorVersion))
 
     current = options[0]
     active_raw = self._params.get("ModelManager_ActiveBundle")
     active_ref = active_raw.get("ref") if isinstance(active_raw, dict) else None
     if active_ref:
       current = next(
-        (label for label, value in refs.items() if value is not None and value[0] == active_ref),
+        (label for label, value in refs.items() if value is not None and value[0] == active_ref
+         and value[2] == active_raw.get("minimumSelectorVersion")),
         options[0],
       )
 
@@ -247,7 +250,7 @@ class ModelsLayout(XnorPanel):
         self._params.remove("ModelManager_ActiveBundle")
         self._params.remove("ModelRunnerTypeCache")
       else:
-        _, index = selected
+        _, index, _ = selected
         self._params.remove("ModelRunnerTypeCache")
         self._params.put("ModelManager_DownloadIndex", index)
       self.refresh()

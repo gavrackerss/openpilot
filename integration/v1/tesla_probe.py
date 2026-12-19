@@ -48,6 +48,19 @@ def main():
           "can_parser_count": len(ci.can_parsers),
           "hybrid_owner_authorized": False,
         }
+      params = temporary_params()
+      for disabled in (False, True):
+        for hybrid in (False, True):
+          for warning in (False, True):
+            for key, value in (("TinklaAutopilotDisabled", disabled), ("TinklaHybridNativeAP", hybrid),
+                               ("TinklaIgnoreStockAeb", warning)):
+              params.put_bool(key, value, block=True)
+            assert CarInterface._hybrid_selection() == (disabled, hybrid and not disabled, warning)
+            cp = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_S_HW2)
+            assert cp.pcmCruise == (hybrid and not disabled) and cp.openpilotLongitudinalControl
+            flags = 16 | 1 | (64 if hybrid or disabled else 0) | (128 if warning else 0)
+            assert [c.safetyParam for c in cp.safetyConfigs] == [flags, flags | 4]
+      print("All eight persistent Tesla mode and warning combinations passed on both Panda configurations")
       print(json.dumps(results, indent=2, sort_keys=True))
     finally:
       params_module.Params = original_params
