@@ -147,3 +147,24 @@ jobs:
           if test -x .venv/bin/ruff; then
             .venv/bin/ruff check --select F821,F811 openpilot/selfdrive/{car,controls,ui,selfdrived} openpilot/system/manager/process_config.py opendbc_repo/opendbc/car/tesla
           fi
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare OPM10V3 split parser on synthetic camera frames
+        run: |
+          set -eu
+          python -m pip install -q numpy==2.2.6 onnxruntime==1.22.1
+          src="$RUNNER_TEMP/opm10v3"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/commaai/openpilot.git
+          git -C "$src" fetch --depth=1 --no-tags origin 7d4c295c27bc3f72727c49ec73b98e45745b588d
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$src" checkout --detach FETCH_HEAD
+          git -C "$src" lfs pull --include="selfdrive/modeld/models/driving_vision.onnx,selfdrive/modeld/models/driving_on_policy.onnx,selfdrive/modeld/models/driving_off_policy.onnx"
+          python tools/xnor_v10_opm10v3_reference.py --source-checkout "$src" --synthetic-nv12
