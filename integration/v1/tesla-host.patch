@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,1991 @@
+@@ -1,81 +1,2007 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -138,6 +138,19 @@
 +# --- V229: Unity-style stop-and-go longitudinal owner (tesla_legacy.h XNOR_V229_UNITY_STOPGO_OWNER)
 +# Drive-latched. Default ON for HW2 Hybrid / Autopilot-Disabled+EnableACC; opt out with this file.
 +_V229_STOPGO_DISABLE_FILE = "/data/xnor_disable_op_stopgo"
++def _v229_pair_valid(pair, counter):
++  # Both outputs must refer to the same host update. Native carrier counters
++  # are independent and only enter the picture in firmware replay.
++  if len(pair) != 2 or any(m is None or len(m) != 3 for m in pair):
++    return False
++  (main_id, data, main_bus), (pt_id, peer, pt_bus) = pair
++  return ((main_id, main_bus, pt_id, pt_bus) == (0x2B9, 0, 0x2BF, 4)
++          and isinstance(data, (bytes, bytearray)) and len(data) == 8 and data == peer
++          and (data[6] >> 5) == counter and (data[2] & 3) == 0
++          and (data[1] >> 4) in (0, 4, 13)
++          and ((sum(data[:7]) + 0xBB) & 255) == data[7])
++
++
 +_V229_STOPGO_CARS = (CAR.TESLA_MODEL_S_HW2, CAR.TESLA_MODEL_X_HW2)
 +_V229_ACCEL_TO_SPEED_S = 3.0                # Unity ACCEL_TO_SPEED_MULTIPLIER: setSpeed = vEgo + 3 * accel
 +_V229_SET_SPEED_MAX_KPH = 200.0             # Unity clip
@@ -1378,12 +1391,15 @@
 +      jerk_min, jerk_max = _V229_PRIME_JERK
 +
 +    counter = (int(self.frame) // 2) % 8
-+    for powertrain in (False, True):
-+      can_sends.append(self.tesla_can.create_das_control_template(
-+        powertrain=powertrain, acc_state=acc_state, set_speed_kph=set_kph,
-+        accel_min=accel_min, accel_max=accel_max, jerk_min=jerk_min, jerk_max=jerk_max,
-+        counter=counter,
-+      ))
++    pair = [self.tesla_can.create_das_control_template(
++      powertrain=powertrain, acc_state=acc_state, set_speed_kph=set_kph,
++      accel_min=accel_min, accel_max=accel_max, jerk_min=jerk_min, jerk_max=jerk_max,
++      counter=counter,
++    ) for powertrain in (False, True)]
++    if _v229_pair_valid(pair, counter):
++      can_sends.extend(pair)
++    else:
++      mode = "invalid_pair"
 +
 +    if mode != self._v229_mode or (int(self.frame) - int(self._v229_last_diag_frame)) >= 100:
 +      self._v229_last_diag_frame = int(self.frame)

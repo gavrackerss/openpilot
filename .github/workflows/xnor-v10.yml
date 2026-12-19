@@ -99,6 +99,10 @@ jobs:
           git apply integration/v1/hybrid-firmware.patch
           python3 integration/v1/packet_checks.py
           python3 integration/v1/ownership_pairs.py
+          git -C opendbc_repo show 34ddccfefd80ad57d635a98080d3e3652766a1b1:opendbc/safety/modes/tesla_legacy.h > "$RUNNER_TEMP/legacy_v229.h"
+          python3 integration/v1/v229_reference.py "$RUNNER_TEMP/legacy_v229.h" > "$RUNNER_TEMP/reference.inc"
+          cc -I"$RUNNER_TEMP" -Iopendbc_repo -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/v229_replay.c -lm -o "$RUNNER_TEMP/v229_replay"
+          python3 integration/v1/v229_compare.py "$RUNNER_TEMP/v229_replay"
           cc -Iopendbc_repo -std=gnu11 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/safety_replay.c -lm -o "$RUNNER_TEMP/safety_replay"
           "$RUNNER_TEMP/safety_replay"
           scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed

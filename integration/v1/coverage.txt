@@ -8,8 +8,8 @@
 08 Replay | Decoded zero-speed and off-highway request bits in compiled observer, tested isolation and expiry | Verify actual ECU capability and separate standstill engagement on bench
 09 Replay | Unity and Hybrid experimental requests separated in host and observer, 128 combinations | Validate cold-start marker behaviour, keep cluster rewrite disabled
 10 Host | Default-off opposing physical torque blend before VM limits | Validate torque sign, tuning and HSO transitions
-11 Replay | Native 1.0 radar point schema, range, index, SGU and CAN faults, 7 of 7 historical AEB candidates forwarded | Verify offset and inversion, real AEB arbitration and radar mounting
-12 Replay | 32 ownership combinations, V229 standstill priming, cancel, pedals, bad inputs and both counters | Check genuine template cadence, ownership and complete handback
+11 Replay | Native 1.0 radar point schema, range, index, SGU and CAN faults, synthetic AEB only after excluding seven wrong-bus checksum failures | Verify offset and inversion, real AEB arbitration and radar mounting
+12 Replay | Pinned V229 differential replay, paired DBC output, standstill, pedal and native vetoes, 307 one-sided requests | Resolve independent carrier timing and verify synchronized handback
 13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
 14 Host | Manual release, gas veto, one-second latch and bounded retries | Verify actual native resume acceptance
 15 Host | Full HW2 parser, unknown before first sample, seven exact detents, reserved fallback and both MPC branches | Verify physical stalk transitions and stale CAN behaviour

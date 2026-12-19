@@ -149,12 +149,19 @@ for stalk, angle, extended in [(0,30,False),(0,-30.01,True),(1,0,True),(2,0,True
   assert not hso.update_stat(driver,False,wheel,851)
 print('Sustained HSO, exact delay, stalk and angle extensions passed')
 
+encoded = []
+packer = cc.TeslaCANLegacy({0:cc.CANPacker('tesla_can'),4:cc.CANPacker('tesla_powertrain')})
+def encode(**kwargs):
+  encoded.append(kwargs)
+  return packer.create_das_control_template(**kwargs)
+
 ctx = NS(_v229_di_engaged_since_frame=-1,_v229_owner_now=True,_v229_mode='init',_v229_last_diag_frame=-1000,
-         tesla_can=NS(create_das_control_template=lambda **kwargs:kwargs))
+         tesla_can=NS(create_das_control_template=encode))
 state = NS(stock_cruise_state='STANDBY',out=NS(vEgo=0.,gearShifter=cc.structs.CarState.GearShifter.drive,
                                              brakePressed=False,gasPressed=False,regenBraking=False))
 control = NS(enabled=False,longActive=False,actuators=NS(accel=1.),cruiseControl=NS(cancel=False))
 def templates(frame,mode):
+  encoded.clear()
   sends=[]
   ctx.frame=frame
   controller._v229_stopgo_long(ctx,control,state,sends)
@@ -162,6 +169,8 @@ def templates(frame,mode):
   if not ctx._v229_owner_now or frame%2:
     assert not sends
     return
+  assert cc._v229_pair_valid(sends,(frame//2)%8)
+  sends=encoded
   assert [m['powertrain'] for m in sends]==[False,True]
   for m in sends:
     assert m['counter']==(frame//2)%8 and math.isfinite(m['set_speed_kph'])
@@ -189,3 +198,20 @@ templates(16,'cancel')
 ctx._v229_owner_now=False
 templates(18,'native')
 print('V229 standstill, both templates, pedal vetoes, invalid inputs, counter wrap and handback passed')
+
+for count in range(8):
+  pair=[packer.create_das_control_template(powertrain=pt,acc_state=4,set_speed_kph=44.,
+          accel_min=-.4,accel_max=0.,jerk_min=-1.,jerk_max=1.,counter=count) for pt in (False,True)]
+  assert cc._v229_pair_valid(pair,count)
+  assert not cc._v229_pair_valid(pair,(count+1)%8)
+  assert not cc._v229_pair_valid(pair[:1],count)
+  a,d,b=pair[1]
+  for other in (None,pair[0],(a,d,0),(a,d[:-1],b),(a,d[:7]+bytes([d[7]^1]),b)):
+    assert not cc._v229_pair_valid([pair[0],other],count)
+ctx._v229_owner_now=True
+ctx.frame=20
+ctx.tesla_can.create_das_control_template=lambda **kw: pair[0]
+discard=[]
+controller._v229_stopgo_long(ctx,control,state,discard)
+assert not discard and ctx._v229_mode=='invalid_pair'
+print('Real V229 DBC encoders, all counters, incomplete or mismatched pairs and all-or-none host output passed')

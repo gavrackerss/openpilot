@@ -66,7 +66,7 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,120 @@
+@@ -187,7 +187,138 @@
    return valid;
  }
  
@@ -91,6 +91,24 @@
 +         !safety.safety_rx_checks_invalid && !safety_redundancy_fault;
 +}
 +
++// V229 must return longitudinal ownership on native Autosteer as well
++// as AEB. The external unit can only see its own inputs and the host veto.
++static bool hybrid_long_ready(void) {
++  return hybrid_ready() && safety.hybrid_v229_requested &&
++         ((safety_setup.current_safety_param & 16U) != 0U) &&
++         !safety_setup.tesla_legacy_hw1 &&
++         (safety_setup.tesla_legacy_external_panda ||
++          (!safety.hybrid_native_steering && !safety.tesla_stock_lkas));
++}
++
++static bool hybrid_split_envelope(const CANPacket_t *msg) {
++  // The prior V229 template required min <= neutral <= max in addition
++  // to the standard longitudinal checks. Do not change native TX policy.
++  uint32_t lower = (GET_BYTES_LE(msg, 4, 2) >> 3) & 0x1FFU;
++  uint32_t upper = (GET_BYTES_LE(msg, 5, 2) >> 4) & 0x1FFU;
++  return (lower <= 375U) && (upper >= 375U);
++}
++
 +static void hybrid_select(const CANPacket_t *msg, bool valid, bool steer) {
 +  const unsigned slot = steer ? 0U : 1U;
 +  const uint8_t count = steer ? (msg->data[2] & 15U) : (msg->data[6] >> 5);
@@ -105,7 +123,7 @@
 +  safety.hybrid_counter[slot] = count;
 +  const bool eligible = steer ? (safety.hybrid_steer_sample && !safety.hybrid_native_steering &&
 +                                 !safety.tesla_stock_lkas && !safety.steering_disengage) :
-+                                (safety.hybrid_long_sample && safety.hybrid_v229_requested &&
++                                (safety.hybrid_long_sample && hybrid_long_ready() &&
 +                                 ((msg->data[2] & 3U) == 0U) && ((msg->data[1] >> 4) == 4U));
 +  safety.hybrid_selected_op = frame_ok && sequenced && eligible && hybrid_ready();
 +  for (unsigned i = 0U; i < (steer ? 4U : 8U); ++i) {
@@ -187,7 +205,7 @@
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -208,6 +321,34 @@
+@@ -208,6 +339,35 @@
      }
    }
  
@@ -196,16 +214,17 @@
 +  if ((safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
 +      ((safety_setup.current_safety_param & 0x40U) != 0U)) {
 +    if ((msg->addr == 0x488U) && (msg->bus == 2U)) {
-+      safety.hybrid_native_steering = !valid || (msg->data_len_code != 4U) ||
-+                                      (msg->extended != 0U) || (msg->fd != 0U) ||
++      safety.hybrid_native_steering = !valid || !hybrid_frame_ok(msg, true) ||
 +                                      ((msg->data[2] >> 6) != 0U);
 +    }
 +    if ((msg->addr == 0x2B9U) && (msg->bus == 2U) && !safety_setup.tesla_legacy_external_panda &&
 +        !safety_setup.tesla_legacy_hw1) {
 +      safety.hybrid_main_braking = !hybrid_frame_ok(msg, false) || ((msg->data[2] & 3U) != 0U);
 +    }
-+    if (!valid || !hybrid_ready()) {
++    if (!valid || !hybrid_long_ready()) {
 +      safety.hybrid_long_sample = false;
++    }
++    if (!valid || !hybrid_ready()) {
 +      safety.hybrid_steer_sample = false;
 +    }
 +    if (!valid || !safety.controls_allowed || safety.steering_disengage || safety.brake_pressed ||
@@ -222,7 +241,7 @@
    return valid;
  }
  
-@@ -223,6 +364,11 @@
+@@ -223,6 +383,11 @@
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
@@ -234,7 +253,7 @@
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -233,6 +379,42 @@
+@@ -233,6 +398,42 @@
      safety_allowed = safety_setup.current_hooks->tx(msg);
    }
  
@@ -263,9 +282,9 @@
 +      // identical PT envelope for offline comparison only.
 +      bool main_shadow = !safety_setup.tesla_legacy_external_panda && !safety_setup.tesla_legacy_hw1 &&
 +                         ((safety_setup.current_safety_param & 16U) != 0U);
-+      safety.hybrid_long_sample = (main_shadow || (whitelisted && safety_allowed)) && hybrid_ready() &&
-+                                  tesla_legacy_long_ok(msg) &&
-+                                  safety.hybrid_v229_requested && (msg->bus == 0U) &&
++      safety.hybrid_long_sample = (main_shadow || (whitelisted && safety_allowed)) && hybrid_long_ready() &&
++                                  tesla_legacy_long_ok(msg) && hybrid_split_envelope(msg) &&
++                                  (msg->bus == 0U) &&
 +                                  hybrid_frame_ok(msg, false) && ((msg->data[1] >> 4) == 4U);
 +      safety.hybrid_long_us = safety_ts;
 +      for (unsigned i = 0U; i < 8U; ++i) {
@@ -277,7 +296,7 @@
    return !safety.relay_malfunction && whitelisted && safety_allowed;
  }
  
-@@ -272,6 +454,9 @@
+@@ -272,6 +473,9 @@
  }
  
  static void tick_copy(void) {
@@ -287,7 +306,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -406,7 +591,17 @@
+@@ -406,7 +610,17 @@
    bool valid_b = rx_hook_copy(msg);
    current_copy = &safety_a;
    bool valid = rx_hook_copy(msg);
@@ -306,7 +325,7 @@
    return valid;
  }
  
-@@ -429,6 +624,55 @@
+@@ -429,6 +643,55 @@
    return destination_bus;
  }
  
