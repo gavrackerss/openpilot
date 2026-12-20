@@ -9,13 +9,12 @@ ARCHIVED = ROOT / "migration/jetlink_legacy"
 
 
 class JetlinkLiveParity(unittest.TestCase):
-  def test_live_jetlink_core_is_exact_preserved_0111_source(self):
-    archived = sorted(p.relative_to(ARCHIVED) for p in ARCHIVED.rglob("*") if p.is_file())
-    live = sorted(p.relative_to(LIVE) for p in LIVE.rglob("*") if p.is_file())
-    self.assertEqual(live, archived)
-    for rel in archived:
-      with self.subTest(path=str(rel)):
-        self.assertEqual((LIVE / rel).read_bytes(), (ARCHIVED / rel).read_bytes())
+  def test_live_jetlink_0104_and_legacy_archive_are_both_present(self):
+    archived = {p.relative_to(ARCHIVED) for p in ARCHIVED.rglob("*.py")}
+    live = {p.relative_to(LIVE) for p in LIVE.rglob("*.py")}
+    self.assertEqual(live, archived | {Path("openpilot/ahead.py")})
+    self.assertIn("__version__ = '0.10.4'", (LIVE / "__init__.py").read_text())
+    self.assertIn("__version__ = '0.9.0'", (ARCHIVED / "__init__.py").read_text())
 
   def test_confirmed_ls2_identity_and_markers_are_preserved(self):
     authority = (ROOT / "openpilot/jetlink_authority.py").read_text()
@@ -26,7 +25,7 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("AUTHORITY_ENABLED", authority)
     self.assertIn("LS2_AUTHORITY_QUALIFIED", authority)
     self.assertIn("'action': (2062, 2066)", authority)
-    self.assertIn("5.9.7-pixel-send-telemetry", native)
+    self.assertIn("5.9.8-pixel-udp-quarantine-tcp-fallback", native)
     self.assertIn("from jetlink.transport.tcp import TcpTransport, datagrams", native)
     self.assertIn("JoiningModelState", native)
     self.assertIn("JetlinkModelState", native)
@@ -84,14 +83,12 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("and not jetlink_parity_active", planner)
     self.assertIn("[XNOR_LS2_PARITY] dec=bypassed release=bypassed", planner)
 
-  def test_ls2_owns_stock_modeld_only_when_both_old_markers_exist(self):
+  def test_ls2_selection_latches_stock_modeld_for_the_onroad_session(self):
     manager = (ROOT / "openpilot/system/manager/process_config.py").read_text()
 
     self.assertIn("def jetlink_ls2_requested(started: bool)", manager)
-    self.assertIn('/data/jetlink_xnor/AUTHORITY_ENABLED', manager)
-    self.assertIn('/data/jetlink_xnor/LS2_AUTHORITY_QUALIFIED', manager)
-    self.assertIn('/data/jetlink_xnor/CTM_PARKED_TEST_ENABLED', manager)
-    self.assertIn('/data/jetlink_xnor/CTM_AUTHORITY_ENABLED', manager)
+    self.assertIn("from openpilot.jetlink_selection import LS2, enabled", manager)
+    self.assertIn("return enabled(LS2)", manager)
     self.assertIn("_XNOR_LS2_SESSION_STARTED", manager)
     self.assertIn("_XNOR_LS2_SESSION_REQUESTED", manager)
     self.assertIn("_jetlink_ls2_markers_present()", manager)

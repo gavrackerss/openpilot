@@ -82,6 +82,7 @@ class JetlinkNativeWarpAbort(unittest.TestCase):
     state = Harness()
     state.warp = FakeWarp()
     state.client = FailingClient()
+    state.ahead = None
 
     with self.assertRaisesRegex(ConnectionError, "simulated Jetlink loss"):
       state.prepare(
@@ -102,14 +103,17 @@ class JetlinkNativeWarpAbort(unittest.TestCase):
     state.warp.wait()
     self.assertFalse(state.warp.pending)
 
-  def test_live_and_preserved_model_state_remain_identical(self):
-    self.assertEqual(LIVE.read_bytes(), ARCHIVED.read_bytes())
+  def test_live_and_preserved_model_state_keep_abort_cleanup(self):
+    for path in (LIVE, ARCHIVED):
+      source = path.read_text()
+      self.assertIn('self._log.exception("jetlink: failed to synchronize aborted camera warp")', source)
 
   def test_cleanup_is_failure_only_and_preserves_normal_wait(self):
     source = LIVE.read_text()
     self.assertIn("except Exception:", source)
     self.assertIn('self._log.exception("jetlink: failed to synchronize aborted camera warp")', source)
-    # One wait in the exception cleanup, one on the unchanged success path.
+    # One wait verifies an early frame, one cleans up an aborted native warp,
+    # and one completes the normal non-preloaded path.
     prepare = ast.get_source_segment(
       source,
       next(node for node in
@@ -117,7 +121,7 @@ class JetlinkNativeWarpAbort(unittest.TestCase):
                 if isinstance(n, ast.ClassDef) and n.name == "JetlinkModelState").body
            if isinstance(node, ast.FunctionDef) and node.name == "prepare"),
     )
-    self.assertEqual(prepare.count("self.warp.wait()"), 2)
+    self.assertEqual(prepare.count("self.warp.wait()"), 3)
 
 
 if __name__ == "__main__":

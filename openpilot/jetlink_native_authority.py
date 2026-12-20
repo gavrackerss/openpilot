@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XNOR Jetlink V5.9.4: native JetlinkClient + JetlinkModelState, Pixel protocol-v3.
+"""XNOR Jetlink V5.9.8: native JetlinkClient + JetlinkModelState, Pixel protocol-v3.
 
 The native Jetlink frame lifecycle, hold accounting, parser, and Zoompilot
 joining/demotion logic own timing. This module adds only the Pixel USB-tether
@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import errno
 import socket
+import subprocess
+import threading
 import time
 from typing import Any
 
-VERSION = '5.9.7-pixel-send-telemetry'
+VERSION = '5.9.8-pixel-udp-quarantine-tcp-fallback'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
@@ -35,6 +37,168 @@ LS2_PROVING_MAX_POST_SETTLE_HOLDS = 3
 LS2_PROVING_MAX_CONSECUTIVE_HOLDS = 2
 LS2_LIVE_HOLDS_ALLOWED = 40
 LS2_PIPELINE_MAX_FRAME_LAG = 2
+
+# A hard UDP failure poisons the C3X-side data path for the rest of modeld's
+# lifetime. Repeated HELLO sessions otherwise accept another Pixel UDP offer
+# over the same usb0/kernel state and reproduce the failure indefinitely.
+# TCP/5599 remains on the same verified USB route and must pass the normal
+# model-specific recovery proof before it can regain authority.
+_udp_quarantine_lock = threading.Lock()
+_udp_quarantine_reason: str | None = None
+_udp_quarantine_at = 0.0
+_transport_baseline_logged = False
+_tcp_recovery_logged = False
+_tcp_failure_logged = False
+
+
+def udp_quarantined() -> bool:
+  with _udp_quarantine_lock:
+    return _udp_quarantine_reason is not None
+
+
+def _read_text(path: str, limit: int = 4096) -> str | None:
+  try:
+    with open(path, encoding="utf-8", errors="replace") as f:
+      return f.read(limit).strip()
+  except OSError:
+    return None
+
+
+def _socket_diagnostics(sock: socket.socket | None) -> dict[str, Any]:
+  if sock is None:
+    return {}
+  result: dict[str, Any] = {"fd": sock.fileno()}
+  for name, fn in (
+    ("local", sock.getsockname),
+    ("peer", sock.getpeername),
+    ("so_error", lambda: sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)),
+    ("sndbuf", lambda: sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)),
+    ("rcvbuf", lambda: sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)),
+  ):
+    try:
+      result[name] = fn()
+    except OSError as exc:
+      result[name] = f"{type(exc).__name__}: {exc}"
+  return result
+
+
+def _udp_snmp() -> dict[str, int]:
+  raw = _read_text("/proc/net/snmp", 64 * 1024) or ""
+  lines = [line.split() for line in raw.splitlines() if line.startswith("Udp:")]
+  if len(lines) < 2:
+    return {}
+  try:
+    return {key: int(value) for key, value in zip(lines[-2][1:], lines[-1][1:], strict=False)}
+  except ValueError:
+    return {}
+
+
+def _usb0_diagnostics() -> dict[str, Any]:
+  base = "/sys/class/net/usb0"
+  result: dict[str, Any] = {
+    key: _read_text(f"{base}/{key}")
+    for key in ("operstate", "carrier", "mtu", "address")
+  }
+  result["statistics"] = {
+    key: _read_text(f"{base}/statistics/{key}")
+    for key in (
+      "rx_bytes", "rx_packets", "rx_errors", "rx_dropped",
+      "tx_bytes", "tx_packets", "tx_errors", "tx_dropped",
+    )
+  }
+  return result
+
+
+def _command_output(args: list[str], limit: int = 4096) -> str:
+  try:
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=1.0, check=False)
+    output = (proc.stdout or proc.stderr).strip()
+    return output[-limit:]
+  except Exception as exc:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _net_drops(transport) -> int | None:
+  try:
+    return transport.net_drops() if transport is not None else None
+  except Exception:
+    return None
+
+
+def _log_transport_diagnostics(phase: str, reason: str, transport=None) -> None:
+  """Collect failure evidence away from modeld's realtime frame thread."""
+  from openpilot.common.swaglog import cloudlog
+
+  tcp_sock = getattr(transport, "sock", None)
+  udp_entry = getattr(transport, "_udp", None)
+  udp_sock = udp_entry[0] if udp_entry else None
+  peer = _socket_diagnostics(tcp_sock).get("peer")
+  peer_host = str(peer[0]) if isinstance(peer, (tuple, list)) and peer else "10.169.232.180"
+  cloudlog.event(
+    "jetlinkTransportDiagnostic",
+    phase=phase,
+    reason=reason,
+    udp_quarantined=udp_quarantined(),
+    quarantine_age_s=max(0.0, time.monotonic() - _udp_quarantine_at) if udp_quarantined() else 0.0,
+    tcp=_socket_diagnostics(tcp_sock),
+    udp=_socket_diagnostics(udp_sock),
+    last_send=dict(getattr(transport, "last_send", {}) or {}),
+    send_totals=dict(getattr(transport, "send_totals", {}) or {}),
+    usb0=_usb0_diagnostics(),
+    udp_snmp=_udp_snmp(),
+    softnet_drops=_net_drops(transport),
+    route=_command_output(["ip", "-4", "route", "get", peer_host]),
+    link=_command_output(["ip", "-s", "link", "show", "dev", "usb0"]),
+    qdisc=_command_output(["tc", "-s", "qdisc", "show", "dev", "usb0"]),
+    sockets=_command_output(["ss", "-s"]),
+    tcp_socket=_command_output(["ss", "-tin", "dst", peer_host]),
+    udp_socket=_command_output(["ss", "-uin", "dst", peer_host]),
+    kernel_tail=_command_output(["dmesg", "--ctime", "--level=err,warn"], 8192),
+  )
+
+
+def schedule_transport_diagnostics(phase: str, reason: str, transport=None) -> None:
+  threading.Thread(
+    target=_log_transport_diagnostics,
+    args=(phase, reason, transport),
+    name=f"jetlink-{phase}-diagnostics",
+    daemon=True,
+  ).start()
+
+
+def quarantine_udp(reason: str, transport=None) -> bool:
+  """Disable Pixel UDP until modeld restarts. Return True on the first edge."""
+  global _udp_quarantine_reason, _udp_quarantine_at
+  with _udp_quarantine_lock:
+    first = _udp_quarantine_reason is None
+    if first:
+      _udp_quarantine_reason = reason
+      _udp_quarantine_at = time.monotonic()
+  if first:
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.error(
+      "xnor-jetlink: quarantining Pixel UDP for this drive (%s); next session uses TCP/5599",
+      reason,
+    )
+    schedule_transport_diagnostics("udp_quarantine", reason, transport)
+  return first
+
+
+def note_transport_connected(transport, mode: str, reason: str) -> None:
+  global _transport_baseline_logged, _tcp_recovery_logged
+  if mode == "udp" and not _transport_baseline_logged:
+    _transport_baseline_logged = True
+    schedule_transport_diagnostics("udp_baseline", reason, transport)
+  elif mode == "tcp" and not _tcp_recovery_logged:
+    _tcp_recovery_logged = True
+    schedule_transport_diagnostics("tcp_recovery", reason, transport)
+
+
+def note_transport_failed(transport, mode: str, reason: str) -> None:
+  global _tcp_failure_logged
+  if mode == "tcp" and not _tcp_failure_logged:
+    _tcp_failure_logged = True
+    schedule_transport_diagnostics("tcp_failure", reason, transport)
 
 def _model_spec_checks(spec: Any) -> None:
   """Use the existing V5.9.2 manifest validation, plus native client byte sizes."""
@@ -73,6 +237,8 @@ def _pixel_transport(host: str, port: int):
         'calls': 0,
         'errors': 0,
         'einval_retries': 0,
+        'udp_frames': 0,
+        'tcp_frames': 0,
       }
 
     def on_the_cable(self):
@@ -93,7 +259,37 @@ def _pixel_transport(host: str, port: int):
       if msg_type == P.Msg.INFER_REQ and self.datagrams:
         self.send_datagrams(msg_type, seq, parts, flags)
         return
+      if msg_type == P.Msg.INFER_REQ:
+        self._send_infer_tcp(msg_type, seq, parts, flags, timeout)
+        return
       super().send(msg_type, seq, parts, flags, timeout)
+
+    def _send_infer_tcp(self, msg_type: int, seq: int, parts=(), flags: int = 0,
+                        timeout: float | None = None) -> bool:
+      """Send one complete inference request on the ordered TCP control stream."""
+      stream_bytes = sum(memoryview(part).nbytes for part in self._frame(msg_type, seq, parts, flags))
+      started = time.perf_counter()
+      self.last_send = {
+        'seq': seq,
+        'stream_bytes': stream_bytes,
+        'datagrams': 0,
+        'mode': 'tcp',
+        'calls': 1,
+      }
+      try:
+        super().send(msg_type, seq, parts, flags, timeout)
+      except Exception as exc:
+        self.last_send.update(error=f'{type(exc).__name__}: {exc}')
+        self.send_totals['errors'] += 1
+        raise
+      finally:
+        self.last_send['send_ms'] = round((time.perf_counter() - started) * 1e3, 3)
+
+      self.send_totals['frames'] += 1
+      self.send_totals['stream_bytes'] += stream_bytes
+      self.send_totals['calls'] += 1
+      self.send_totals['tcp_frames'] += 1
+      return True
 
     def send_datagrams(self, msg_type: int, seq: int, parts=(), flags: int = 0,
                        wait: bool = True) -> bool:
@@ -144,6 +340,7 @@ def _pixel_transport(host: str, port: int):
           self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno,
                                 sent=sent, calls=sent + 1, mode='sendmsg-ahead')
           self.send_totals['errors'] += 1
+          quarantine_udp(f'UDP early-frame send failed: {type(exc).__name__}: {exc}', self)
           raise LinkError(f'Pixel USB ahead datagram upload failed: {exc}') from exc
 
         self.last_send.update(sent=sent, calls=sent, mode='sendmsg-ahead')
@@ -162,10 +359,11 @@ def _pixel_transport(host: str, port: int):
         self.send_totals['errors'] += 1
         # Preserve the proven one-off EINVAL recovery from PR #38.
         if exc.errno != errno.EINVAL:
+          quarantine_udp(f'UDP sendmmsg failed: {type(exc).__name__}: {exc}', self)
           raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
         self.send_totals['einval_retries'] += 1
+        sent = 0
         try:
-          sent = 0
           for group in pieces:
             expected = sum(memoryview(part).nbytes for part in group)
             actual = udp.sendmsg(group, [], socket.MSG_DONTWAIT)
@@ -175,9 +373,19 @@ def _pixel_transport(host: str, port: int):
           self.last_send.update(sent=sent, calls=len(pieces), mode='sendmsg-einval-retry')
         except OSError as retry_exc:
           self.last_send.update(retry_error=f'{type(retry_exc).__name__}: {retry_exc}',
-                                retry_errno=retry_exc.errno)
+                                retry_errno=retry_exc.errno, serial_sent=sent)
+          reason = (
+            f'UDP sendmmsg EINVAL and serial retry failed after {sent}/{len(pieces)} datagrams: '
+            f'{type(retry_exc).__name__}: {retry_exc}'
+          )
+          quarantine_udp(reason, self)
+          # Even when the first datagram was rejected, do not change an
+          # authoritative session to unproved TCP in-place. Demote to resident
+          # QCOM; the reconnect is forced to TCP and must pass the normal
+          # model-specific shadow proof before remote authority can return.
           raise LinkError(
-            f'Pixel USB datagram upload failed: sendmmsg EINVAL; serial retry failed: {retry_exc}'
+            f'Pixel USB datagram upload failed after {sent}/{len(pieces)} datagrams; '
+            f'proved TCP fallback required: {retry_exc}'
           ) from retry_exc
         from openpilot.common.swaglog import cloudlog
         cloudlog.warning(
@@ -194,12 +402,14 @@ def _pixel_transport(host: str, port: int):
       if sent != len(pieces):
         self.last_send['error'] = f'partial batch {sent}/{len(pieces)}'
         self.send_totals['errors'] += 1
+        quarantine_udp(f'partial UDP batch {sent}/{len(pieces)}', self)
         raise LinkError(f'Partial Pixel datagram batch: {sent}/{len(pieces)}')
 
       self.send_totals['frames'] += 1
       self.send_totals['stream_bytes'] += total
       self.send_totals['datagrams'] += sent
       self.send_totals['calls'] += self.last_send.get('calls', 0)
+      self.send_totals['udp_frames'] += 1
       return True
 
   return PixelUsbTransport.connect(host, port, timeout=3.0)
@@ -338,7 +548,7 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
                                              PORT, MODEL_SHA, MODEL_NBYTES)
   from openpilot.common.swaglog import cloudlog
   from jetlink.client import JetlinkClient
-  from jetlink.openpilot.joining import JoiningModelState
+  from jetlink.openpilot.joining import BEHIND, LEAVING, LOST, JoiningModelState
   from jetlink.openpilot.model_state import (
     HOLDS_IN_A_ROW,
     HOLD_WINDOW,
@@ -365,6 +575,8 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
     transport = _pixel_transport(host, PORT)
     client = JetlinkClient(transport, deadline=JETLINK_FRAME_FAILURE_S,
                            name='XNOR-TensorG6-native-LS2', want_hidden=False)
+    forced_tcp = udp_quarantined()
+    client.allow_datagrams = not forced_tcp
 
     def socket_ends():
       try:
@@ -402,10 +614,17 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
         # specifically the server's UDP-offer detection.
         client.deadline = max(client.deadline, 0.75)
         cloudlog.warning(
-          'xnor-jetlink: Pixel did not offer UDP; keeping TCP/5599 session alive '
-          'and using full-frame TCP fallback (deadline=%.2fs)',
-          client.deadline,
+          'xnor-jetlink: LS2 using full-frame TCP/5599 fallback forced=%s '
+          '(deadline=%.2fs); normal LS2 proving still applies',
+          forced_tcp, client.deadline,
         )
+        note_transport_connected(
+          transport,
+          'tcp',
+          'UDP quarantined after a C3X transport failure' if forced_tcp else 'Pixel did not offer UDP',
+        )
+      else:
+        note_transport_connected(transport, 'udp', 'LS2 USB datagrams negotiated')
 
       stage = 'engine'
       spec = client.ensure_engine(MODEL_SHA, MODEL_NBYTES, frame_skip=4,
@@ -473,6 +692,26 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
       if len(self._holds) > LS2_LIVE_HOLDS_ALLOWED:
         return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
       return None
+
+    def send(self, want_telemetry: bool = False) -> None:
+      """Quarantine a failed LS2 UDP session before the joiner reconnects."""
+      try:
+        super().send(want_telemetry)
+      except Exception as exc:
+        transport = self.client.t
+        if transport.datagrams:
+          quarantine_udp(
+            f'LS2 UDP inference send failed: {type(exc).__name__}: {exc}; '
+            f'last_send={getattr(transport, "last_send", {})}',
+            transport,
+          )
+        else:
+          note_transport_failed(
+            transport,
+            'tcp',
+            f'LS2 TCP inference send failed: {type(exc).__name__}: {exc}',
+          )
+        raise
 
     def run(self, bufs, transforms, inputs, after_enqueue=None):
       """Run LS2 one frame behind after synchronously priming valid output.
@@ -546,9 +785,32 @@ def attach_native(small_model, cam_w: int, cam_h: int, *, runner: str = 'stock')
     return LS2JetlinkModelState(client, spec, warp, face=face,
                                 log=cloudlog, event=cloudlog.event)
 
+  class LS2RecoveringJoiningModelState(JoiningModelState):
+    def _close_retired(self, retired, why: str) -> None:
+      """Close a failed transport so a quarantined UDP path cannot be reused."""
+      client = getattr(retired, 'client', retired)
+      transport = getattr(client, 't', None)
+      if why in (LOST, BEHIND):
+        reason = f'LS2 session retired as {why}; last_send={getattr(transport, "last_send", {})}'
+        if bool(getattr(transport, 'datagrams', False)):
+          quarantine_udp(reason, transport)
+        else:
+          note_transport_failed(transport, 'tcp', reason)
+      try:
+        getattr(retired, 'stop_ahead', lambda: None)()
+      except Exception:
+        self._log.exception('xnor-jetlink: stopping retired LS2 early preload')
+      self._leave(retired, LEAVING.get(why, why))
+      try:
+        retired.close()
+      except Exception:
+        self._log.exception('xnor-jetlink: closing retired Pixel LS2 session')
+
   cloudlog.warning('xnor-jetlink: native Jetlink client + exact 0.11.2 modeld warp staged; stock fallback retained; parity validation required')
-  return JoiningModelState(_Small(small_model, normalize_stock_views=True), connect, build,
-                           reset_small=lambda: _reset_small(small_model),
-                           progress=_Progress(), log=cloudlog,
-                           in_control=_Control.in_control,
-                           name=lambda sha: 'XNOR LS2 Tensor G6 (native Jetlink)')
+  return LS2RecoveringJoiningModelState(
+    _Small(small_model, normalize_stock_views=True), connect, build,
+    reset_small=lambda: _reset_small(small_model),
+    progress=_Progress(), log=cloudlog,
+    in_control=_Control.in_control,
+    name=lambda sha: 'XNOR LS2 Tensor G6 (native Jetlink)',
+  )
