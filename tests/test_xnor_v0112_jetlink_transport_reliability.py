@@ -16,7 +16,7 @@ NATIVE_PATH = ROOT / "openpilot/jetlink_native_authority.py"
 class JetlinkUsbTransportReliability(unittest.TestCase):
   def test_production_restores_proven_jetlink_piece_layout(self):
     source = NATIVE_PATH.read_text()
-    self.assertIn("VERSION = '5.9.8-pixel-udp-quarantine-tcp-fallback'", source)
+    self.assertIn("VERSION = '5.9.9-pixel-ncm-preemptive-tcp-fallback'", source)
     self.assertIn("from jetlink.transport.tcp import TcpTransport, datagrams", source)
     self.assertIn("for group in datagrams(self._frame(msg_type, seq, parts, flags), token, seq):", source)
     self.assertNotIn("IP_MTU_DISCOVER", source)
@@ -85,6 +85,68 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     self.assertEqual((sent, calls), (2, 1))
     self.assertEqual(receiver.recv(64), b"header-0payload-0")
     self.assertEqual(receiver.recv(64), b"header-1payload-1")
+
+  def test_cdc_ncm_warning_is_detected_before_usb0_unregisters(self):
+    from openpilot.jetlink_native_authority import _cdc_ncm_failure_reason
+
+    self.assertEqual(
+      _cdc_ncm_failure_reason(
+        "cdc_ncm 4-1.1:1.0 usb0: kevent 2 may have been dropped"
+      ),
+      "CDC-NCM usb0 reported a dropped kevent before transport teardown",
+    )
+    self.assertEqual(
+      _cdc_ncm_failure_reason(
+        "[RMNET:HI] rmnet_config_notify_cb(): Kernel is trying to unregister usb0"
+      ),
+      "C3X kernel started unregistering usb0",
+    )
+    self.assertIsNone(_cdc_ncm_failure_reason("cdc_ncm wlan0: kevent 2 may have been dropped"))
+
+  def test_cdc_ncm_warning_demotes_before_next_authoritative_udp_frame(self):
+    from jetlink import protocol as P
+    from jetlink.transport.base import LinkError
+    from openpilot import jetlink_native_authority as authority
+
+    class FakeTcpSocket:
+      def setsockopt(self, *_args):
+        pass
+
+      def settimeout(self, _timeout):
+        pass
+
+      def getsockname(self):
+        return ("10.169.232.1", 40000)
+
+      def getpeername(self):
+        return ("10.169.232.180", 5599)
+
+      def shutdown(self, *_args):
+        pass
+
+      def close(self):
+        pass
+
+    class FakeUdpSocket:
+      def close(self):
+        pass
+
+    quarantined = []
+    with (patch.object(socket, "create_connection", return_value=FakeTcpSocket()),
+          patch.object(authority, "quarantine_udp",
+                       side_effect=lambda reason, _transport: quarantined.append(reason))):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      transport._udp = (FakeUdpSocket(), 1234)
+      self.assertTrue(transport._note_cdc_ncm_warning(
+        "cdc_ncm 4-1.1:1.0 usb0: kevent 2 may have been dropped"
+      ))
+      # Ahead preload does not crash its worker; the main frame triggers the
+      # normal Zoompilot demotion and subsequent proved TCP reconnect.
+      self.assertFalse(transport.send_datagrams(P.Msg.INFER_REQ, 76, (b"ahead",), wait=False))
+      with self.assertRaisesRegex(LinkError, "pre-failure CDC-NCM warning"):
+        transport.send_datagrams(P.Msg.INFER_REQ, 77, (b"frame", b"packed"))
+
+    self.assertEqual(len(quarantined), 1)
 
   def test_zero_datagram_einval_demotes_before_a_new_tcp_session(self):
     from jetlink import protocol as P

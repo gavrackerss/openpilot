@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XNOR Jetlink V5.9.8: native JetlinkClient + JetlinkModelState, Pixel protocol-v3.
+"""XNOR Jetlink V5.9.9: native JetlinkClient + JetlinkModelState, Pixel protocol-v3.
 
 The native Jetlink frame lifecycle, hold accounting, parser, and Zoompilot
 joining/demotion logic own timing. This module adds only the Pixel USB-tether
@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any
 
-VERSION = '5.9.8-pixel-udp-quarantine-tcp-fallback'
+VERSION = '5.9.9-pixel-ncm-preemptive-tcp-fallback'
 MODEL_W, MODEL_H = 512, 256
 PIXEL_SERVER_TIMEOUT_S = 20.0
 JETLINK_FRAME_FAILURE_S = 0.20  # Native Jetlink's existing peer-dead limit, NOT a hold budget.
@@ -50,6 +50,9 @@ _udp_quarantine_at = 0.0
 _transport_baseline_logged = False
 _tcp_recovery_logged = False
 _tcp_failure_logged = False
+
+_CDC_NCM_EARLY_WARNING = "kevent 2 may have been dropped"
+_CDC_NCM_UNREGISTER = "kernel is trying to unregister usb0"
 
 
 class _IOVec(ctypes.Structure):
@@ -133,6 +136,25 @@ def udp_sendmmsg(sock: socket.socket, datagrams) -> tuple[int, int]:
 def udp_quarantined() -> bool:
   with _udp_quarantine_lock:
     return _udp_quarantine_reason is not None
+
+
+def _cdc_ncm_failure_reason(line: str) -> str | None:
+  """Return a bounded reason when the C3X CDC-NCM link starts failing.
+
+  The real-road failure emits repeated ``cdc_ncm ... usb0: kevent 2 may have
+  been dropped`` warnings well before sendmmsg returns EINVAL and usb0 is
+  unregistered. Watching only new kernel messages lets us demote while the
+  verified TCP socket and route still exist; old warnings in the ring buffer
+  must never poison a later session.
+  """
+  normalized = " ".join(line.strip().lower().split())
+  if "usb0" not in normalized:
+    return None
+  if "cdc_ncm" in normalized and _CDC_NCM_EARLY_WARNING in normalized:
+    return "CDC-NCM usb0 reported a dropped kevent before transport teardown"
+  if _CDC_NCM_UNREGISTER in normalized:
+    return "C3X kernel started unregistering usb0"
+  return None
 
 
 def _read_text(path: str, limit: int = 4096) -> str | None:
@@ -309,6 +331,10 @@ def _pixel_transport(host: str, port: int):
   class PixelUsbTransport(TcpTransport):
     def __init__(self, sock):
       super().__init__(sock)
+      self._ncm_monitor_stop = threading.Event()
+      self._ncm_monitor_proc = None
+      self._ncm_monitor_thread = None
+      self._preemptive_tcp_reason = None
       self.last_send = {}
       self.send_totals = {
         'frames': 0,
@@ -330,6 +356,98 @@ def _pixel_transport(host: str, port: int):
       # Native Jetlink phone-dialled mode uses kind=cable instead; passing
       # that through here can silently suppress the phone's UDP offer.
       return {'kind': 'usb'}
+
+    def _note_cdc_ncm_warning(self, line: str) -> bool:
+      reason = _cdc_ncm_failure_reason(line)
+      if reason is None or self._preemptive_tcp_reason is not None:
+        return False
+      self._preemptive_tcp_reason = reason
+      quarantine_udp(reason, self)
+      return True
+
+    def _monitor_cdc_ncm(self) -> None:
+      """Watch only future kernel messages; never replay stale dmesg history."""
+      from openpilot.common.swaglog import cloudlog
+
+      proc = None
+      try:
+        proc = subprocess.Popen(
+          ["dmesg", "--follow-new", "--raw"],
+          stdout=subprocess.PIPE,
+          stderr=subprocess.PIPE,
+          text=True,
+          bufsize=1,
+        )
+        self._ncm_monitor_proc = proc
+        if proc.stdout is None:
+          raise RuntimeError("dmesg monitor has no stdout")
+        for line in proc.stdout:
+          if self._ncm_monitor_stop.is_set():
+            break
+          if self._note_cdc_ncm_warning(line):
+            cloudlog.error(
+              "xnor-jetlink: pre-failure CDC-NCM warning detected; demoting to "
+              "QCOM before proved TCP recovery: %s",
+              line.strip(),
+            )
+            break
+        if not self._ncm_monitor_stop.is_set() and proc.poll() not in (None, 0):
+          error = proc.stderr.read(512).strip() if proc.stderr is not None else ""
+          cloudlog.warning(
+            "xnor-jetlink: CDC-NCM warning monitor exited rc=%s error=%s; "
+            "terminal UDP quarantine remains armed",
+            proc.returncode, error,
+          )
+      except Exception as exc:
+        if not self._ncm_monitor_stop.is_set():
+          cloudlog.warning(
+            "xnor-jetlink: CDC-NCM warning monitor unavailable (%s: %s); "
+            "terminal UDP quarantine remains armed",
+            type(exc).__name__, exc,
+          )
+      finally:
+        self._ncm_monitor_proc = None
+        if proc is not None and proc.poll() is None:
+          proc.terminate()
+          try:
+            proc.wait(timeout=0.5)
+          except subprocess.TimeoutExpired:
+            proc.kill()
+
+    def _start_cdc_ncm_monitor(self) -> None:
+      if self._ncm_monitor_thread is not None and self._ncm_monitor_thread.is_alive():
+        # use_datagrams() first stops any prior offer. Give that reader a
+        # bounded moment to observe terminate before replacing it.
+        self._ncm_monitor_thread.join(timeout=0.2)
+        if self._ncm_monitor_thread.is_alive():
+          return
+      self._ncm_monitor_stop.clear()
+      self._ncm_monitor_thread = threading.Thread(
+        target=self._monitor_cdc_ncm,
+        name="jetlink-cdc-ncm-monitor",
+        daemon=True,
+      )
+      self._ncm_monitor_thread.start()
+
+    def _stop_cdc_ncm_monitor(self) -> None:
+      self._ncm_monitor_stop.set()
+      proc = self._ncm_monitor_proc
+      if proc is not None and proc.poll() is None:
+        proc.terminate()
+
+    def use_datagrams(self, port: int, token: int) -> bool:
+      enabled = super().use_datagrams(port, token)
+      if enabled:
+        self._start_cdc_ncm_monitor()
+      return enabled
+
+    def stop_datagrams(self) -> None:
+      self._stop_cdc_ncm_monitor()
+      super().stop_datagrams()
+
+    def close(self) -> None:
+      self._stop_cdc_ncm_monitor()
+      super().close()
 
     def send(self, msg_type: int, seq: int, parts=(), flags: int = 0,
              timeout: float | None = None) -> None:
@@ -380,6 +498,18 @@ def _pixel_transport(host: str, port: int):
       use non-blocking serial sendmsg there so a full kernel queue skips only
       that preloaded frame instead of tearing down the otherwise healthy link.
       """
+      # A warning detected by the background kernel watcher is an early edge,
+      # not permission to put an unproved TCP path directly in authority. Let
+      # ahead preload skip cleanly; the main frame raises on the next cycle,
+      # which makes Zoompilot demote to resident QCOM. The following session
+      # cannot negotiate UDP and must pass the normal LS2/CTM TCP proof.
+      if self._preemptive_tcp_reason is not None:
+        if not wait:
+          return False
+        raise LinkError(
+          f"pre-failure CDC-NCM warning; proved TCP fallback required: "
+          f"{self._preemptive_tcp_reason}"
+        )
       if self._udp is None:
         raise LinkError('Pixel UDP not negotiated')
       udp, token = self._udp
