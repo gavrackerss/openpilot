@@ -25,7 +25,7 @@ class JetlinkLiveParity(unittest.TestCase):
     self.assertIn("AUTHORITY_ENABLED", authority)
     self.assertIn("LS2_AUTHORITY_QUALIFIED", authority)
     self.assertIn("'action': (2062, 2066)", authority)
-    self.assertIn("5.9.8-pixel-udp-quarantine-tcp-fallback", native)
+    self.assertIn("5.9.9-pixel-ncm-preemptive-tcp-fallback", native)
     self.assertIn("from jetlink.transport.tcp import TcpTransport, datagrams", native)
     self.assertIn("JoiningModelState", native)
     self.assertIn("JetlinkModelState", native)
