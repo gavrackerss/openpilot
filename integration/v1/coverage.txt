@@ -27,12 +27,12 @@
 27 Host | CTM, LS2, off and failed selection cases | Verify new per-engine qualification and parked exclusions
 28 Host | LS2 requires three complete recurrent pairs with matching shapes, CTM queued graph checks | Confirm actual Pixel manifest, APK, Tensor G6 NPU and runtime telemetry
 29 Host | Packed input layout, transforms and single-use warp | Compare camera timing and actions against captured tensors
-30 Host | Recorded UDP and TCP selection | Test actual tether, retry, batched sends and USB role switching
-31 Host | Packed warp abort, reuse, single dispatch and pipeline fallback until preload calibration supplies a frame | Test peer loss during each phase and qualify preload separately
+30 Host | UDP batching and transient EINVAL retry, hard-failure quarantine, full TCP frame send on a new session, and asynchronous usb0/socket/kernel diagnostics | Test actual tether, quarantine edge, TCP reconnect, retry and USB role switching on C3X
+31 Host | Packed warp abort, reuse, single dispatch, calibrated preload, explicitly closed retired sessions and transport-specific reconnect lifecycle | Test peer loss during each phase, UDP-to-TCP reconnect and sustained TCP latency on device
 32 Host | Both pipeline loops exercised at lag and hold boundaries | Exercise real delayed packets and queue saturation
-33 Host | CTM recovery healthy-cycle, empty-cycle, backlog, failure-streak reset and fresh-session boundary cases | Test asynchronous loss and promotion on a device
+33 Host | CTM recovery healthy-cycle, empty-cycle, backlog, failure-streak reset, fresh-session boundaries and unchanged 75 ms/38 ms TCP proof | Test hard UDP failure, proved TCP recovery and repeated loss on a device
 34 Host | Simulated initial synchronous LS2 reply followed by 64 pipelined cycles | Reproduce actual headroom and no-frames timing on G6
-35 Host | CPU state reset and same-frame local fallback on delayed, future, missing, invalid, disconnected and warp cases | Verify QCOM zero-copy mapping, preload and fallback deadline
+35 Host | CPU state reset and same-frame local fallback on delayed, future, missing, invalid, disconnected and warp cases; failed authoritative UDP demotes before a separate TCP session can prove recovery | Verify QCOM zero-copy mapping, real camera gap, publisher count and fallback deadline
 36 Host | Short, mixed, incomplete and fifth-frame synthetic failures | Run real 64-frame comparisons for each engine
 37 Host | Both HUD update methods with stale cluster speed and missing SET | Verify actual rendering and unit transitions
 38 Host | Manual sign callbacks, two taps, timeout and clear | Check touch routing on both displays

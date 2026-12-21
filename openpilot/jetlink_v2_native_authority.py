@@ -1,7 +1,7 @@
 """Native Jetlink authority adapter for exact Cinque Terre V2.
 
 Camera preprocessing remains on the comma and reuses this checkout's compiled
-0.11.2 QCOM warp. The Pixel executes only the CTM V2 policy. Zoompilot's
+resident 1.0 QCOM warp. The Pixel executes only the CTM V2 policy. Zoompilot's
 JetlinkModelState and JoiningModelState own history, timing, holds, demotion
 and fallback, matching the Clarity/Zoom architecture.
 """
@@ -141,6 +141,10 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     PIXEL_SERVER_TIMEOUT_S,
     NativeModeldWarp,
     _pixel_transport,
+    note_transport_connected,
+    note_transport_failed,
+    quarantine_udp,
+    udp_quarantined,
   )
   from openpilot.jetlink_v2_authority import (
     MODEL_NBYTES,
@@ -202,10 +206,28 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       name="XNOR-CTM-V2-TensorG6",
       want_hidden=False,
     )
+    forced_tcp = udp_quarantined()
+    client.allow_datagrams = not forced_tcp
     try:
       hello = client.hello(timeout=3.0)
       if not client.t.datagrams:
-        raise RuntimeError("CTM V2 Pixel server did not negotiate USB UDP frames")
+        # Full-frame TCP stays on the verified usb0 route. It must still pass
+        # CTM's unchanged 75 ms observed / 38 ms server recovery proof before
+        # gaining authority, so this does not weaken the timing qualification.
+        client.deadline = max(client.deadline, 0.75)
+        cloudlog.warning(
+          "xnor-jetlink-v2: CTM using full-frame TCP/5599 fallback forced=%s "
+          "deadline=%.2fs; unchanged recovery proof still applies",
+          forced_tcp,
+          client.deadline,
+        )
+        note_transport_connected(
+          transport,
+          "tcp",
+          "UDP quarantined after a C3X transport failure" if forced_tcp else "Pixel did not offer UDP",
+        )
+      else:
+        note_transport_connected(transport, "udp", "CTM USB datagrams negotiated")
       spec = client.ensure_engine(
         MODEL_SHA,
         MODEL_NBYTES,
@@ -217,10 +239,12 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       )
       validate_spec(spec)
       cloudlog.warning(
-        "xnor-jetlink-v2: engine ready backend=%s runtime=%s device=%s frame_parts=%s frames_ahead=%s",
+        "xnor-jetlink-v2: engine ready backend=%s runtime=%s device=%s transport=%s "
+        "frame_parts=%s frames_ahead=%s",
         hello.get("backend"),
         hello.get("runtime_version", hello.get("trt_version")),
         hello.get("device"),
+        "udp" if client.t.datagrams else "tcp",
         bool(getattr(client, "frame_parts", False)),
         bool(getattr(client.t, "frames_ahead", False)),
       )
@@ -474,6 +498,10 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
     )
 
   def enable_live_ahead(state) -> None:
+    if not state.client.t.datagrams:
+      # TCP fallback sends complete ordered frames. Do not start the separate
+      # early-datagram calibration path that cannot be used on this transport.
+      return
     if state.ahead is not None:
       return
     img_h, img_w = state.spec.model_hw
@@ -554,6 +582,19 @@ def attach_v2_native(small_model, cam_w: int, cam_h: int, *, runner: str = "stoc
       connect, so retaining the old one serves no reuse purpose and can leave
       old receive/session state alive until garbage collection.
       """
+      client = getattr(retired, "client", None)
+      transport = getattr(client, "t", None)
+      if why in (LOST, BEHIND) and bool(getattr(transport, "datagrams", False)):
+        quarantine_udp(
+          f"CTM UDP session retired as {why}; last_send={getattr(transport, 'last_send', {})}",
+          transport,
+        )
+      elif why in (LOST, BEHIND):
+        note_transport_failed(
+          transport,
+          "tcp",
+          f"CTM TCP session retired as {why}; last_send={getattr(transport, 'last_send', {})}",
+        )
       try:
         getattr(retired, "stop_ahead", lambda: None)()
       except Exception:
