@@ -110,7 +110,7 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def tesla_v275_shadow(started: bool, params: Params, CP: car.CarParams) -> bool:
-  """0.11.1 V275 contract: passive shadow is mutually exclusive with the live vision-speed-limit path."""
+  """Retain the historical disabled-detector preference and explicit passive shadow marker."""
   try:
     return bool(started and getattr(CP, "brand", "") == "tesla" and
                 not params.get_bool("VisionSpeedLimitDetection") and

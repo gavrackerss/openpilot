@@ -28,13 +28,6 @@ class TeslaLayout(XnorPanel):
       ("Match Speed to Speed Limit",
        "Automatically sets cruise speed to the detected speed limit with an offset.",
        "TinklaAdjustAccWithSpeedLimit", None),
-      ("Vision Speed Limit (UK)",
-       " ".join((
-         "Unavailable in this build. No active UK camera detector.",
-         "Confirmed vision limits can lower speed-limit matching but never raise above the Tesla/map limit.",
-         "Higher signs only release the vision override.",
-       )),
-       "VisionSpeedLimitDetection", None),
       ("Offset is Percentage",
        "If enabled, offset is a percentage of the speed limit. Otherwise it is an absolute mph/kph offset.",
        "TinklaSpeedLimitUseRelative", None),

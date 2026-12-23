@@ -15,9 +15,9 @@ pending = []
 for row in rows:
   if len(row) != 5 or not all(field.strip() for field in row):
     sys.exit(f"Incomplete row {row[0]}")
-  if int(row[0]) in (7,39):
+  if int(row[0]) in (7,39,45):
     if row[2] != 'RETIRED':
-      sys.exit('Legacy display rows must remain retired')
+      sys.exit('User-retired rows must remain retired')
     continue
   if row[2] == 'RETIRED':
     sys.exit('Unexpected retirement')

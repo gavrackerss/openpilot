@@ -91,6 +91,7 @@ jobs:
           python3 integration/v1/history_check.py "$RUNNER_TEMP/previous_planner.py"
           .venv/bin/python integration/v1/sensor_checks.py
           .venv/bin/python integration/v1/planner_checks.py "$RUNNER_TEMP/previous_planner.py"
+          .venv/bin/python integration/v1/recorded_dynamics_evidence.py --legacy-planner "$RUNNER_TEMP/previous_planner.py" --self-test
       - name: Check native XNOR F4 and H7 builds without flashing
         if: always()
         run: |

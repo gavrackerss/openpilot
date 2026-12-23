@@ -200,7 +200,7 @@ def main() -> int:
     "aggregate": dict(sorted(aggregate.items())),
     "limitations": [
       "Large-model frames are ineligible; counterfactual guard counters are diagnostic only.",
-      "Serialized steeringTorque and post-controller carControl do not expose the pre-nudge physical torque input.",
+      "Serialized steeringTorque and controlsd carControl do not expose the pre-nudge torque or the post-lane-positioning target.",
     ],
   }
   args.output.parent.mkdir(parents=True, exist_ok=True)

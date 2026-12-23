@@ -7,17 +7,17 @@
 07 Retired | Legacy cluster lane overlay removed | Native perception retained
 08 Replay | Decoded zero-speed and off-highway request bits in compiled observer, tested isolation and expiry | Verify actual ECU capability and separate standstill engagement on bench
 09 Replay | Unity and Hybrid experimental requests separated in host and observer, 128 combinations | Validate cold-start marker behaviour, keep cluster rewrite disabled
-10 Host | Default-off opposing physical torque blend before VM limits; 23,390 recorded serialized torque samples confirm signal coverage but not the private pre-nudge input | Validate physical torque sign, tuning and HSO transitions on target hardware
+10 Replay | Default-off opposing physical torque blend; synthetic limits and checksum-valid raw chassis EPAS comparison to serialized physical angle and torque | Validate actual post-lane-positioning target, output blending, sign/scale on bench, tuning and HSO
 11 Replay | Native 1.0 radar point schema, range, index, SGU and CAN faults, synthetic AEB only after excluding seven wrong-bus checksum failures | Verify offset and inversion, real AEB arbitration and radar mounting
 12 Replay | Four-segment V229 replay: 3,383 joint selections, 462 chassis-only and 480 PT-only; all one-sided results resolve to missing carrier, cadence, readiness or gas veto and three paired events exceed the 12 ms skew bound | Resolve independent physical carrier timing and verify synchronized handback
 13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
 14 Host | Manual release, gas veto, one-second latch and bounded retries | Verify actual native resume acceptance
 15 Host | Full HW2 parser, unknown before first sample, seven exact detents, reserved fallback and both MPC branches | Verify physical stalk transitions and stale CAN behaviour
 16 Host | SET transitions, 700 ms cutoff and missing cruise value cases | Confirm driver ceiling and instrument cluster over a drive
-17 Host | Speed offsets in both units, manual return to automatic, second bus, lower-only camera input | Check full map arbitration and actual display
+17 Host | Speed offsets in both units, manual return to automatic, second bus, Tesla map and DAS fallback, retired camera observations ignored | Check full map arbitration and actual display
 18 Host | Triple-pull timing, latch, preset and temporary file reset | Check interaction with manual presets on device
-19 Host | Compiled MPC on four synthetic lead scenes with and without traffic | Compare stuck leads, stale planner, map confidence, bootstrap and TACC with old controller
-20 Host | Pinned old two-horizon stop predicate, Tesla stopping ramp, release and lead veto tests | Compare recorded trajectories and stop-to-launch timing
+19 Replay | Compiled MPC on synthetic lead scenes; native and isolated Tesla planner replay of matched recorded model/radar/state, source and acceleration disagreements | Explain remaining arbitration differences, stuck leads, stale planner, map confidence, bootstrap and TACC with old controller
+20 Replay | Pinned old two-horizon stop predicate, Tesla stopping ramp, release and lead veto tests; compiled recorded-input stop decision comparison | Full stop-to-launch timing, genuine stop-entry cases, obstacle veto and closed-loop standstill release
 21 Host | Native AccelBoost suppression and filtered recovery, no second DEC planner | Compare real CTM and LS2 input traces and V232 release
 22 Replay | Pinned 0.11.2 guard and native CurveSpeed replayed across 4,800 model frames; all 846 qualifying geometries and 166 engaged CurveSpeed offsets were on excluded big-model frames, while 197 eligible local frames contained no qualifying bend | Capture a local-model sharp turn, then compare the guard cap, CurveSpeed offset, map interaction and remote runners
 23 Host | Scarab LFS identity, Chestnut disabled, mocked detection and retry | Verify Scarab cold boot with and without a phone. Springbok is excluded
@@ -42,7 +42,7 @@
 42 Host | Fixed four-reader VisionIPC pool retained across 100 simulated switch pairs and an onroad transition; stream switching constructs no readers | Count real readers and check for black frames
 43 Host | OSM persistence and temporary storage accounting | Exercise native download, update, deletion and restart
 44 Host | Cereal download and cancel messages with mocked transport | Verify binary consumption, progress and downstream outputs
-45 Host | Confirmed input age, confidence, lower-only cap and manual return with simulated observations | UK camera producer unavailable, require image and V3 consensus tests
+45 Retired | Automatic UK detector consumer and setting removed; synthetic stale/fresh camera observations ignored | Native map/DAS, V279 manual controls and explicitly gated passive V275 retained
 46 Host | All 16 V275 activation combinations | Verify passive V220 and V230 output isolation
 47 Host | Native fingerprint and firmware order, unseen events, passive startup, failed init and recovery | Verify physical cold boot and handshake timing
 48 Host | Dual-Panda recovery simulation and compiled pandad | Exercise physical USB and SPI recovery
