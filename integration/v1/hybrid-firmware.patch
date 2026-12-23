@@ -121,7 +121,7 @@
 +  safety.hybrid_synced[slot] = frame_ok;
 +  safety.hybrid_arrival[slot] = safety_ts;
 +  safety.hybrid_counter[slot] = count;
-+  const bool eligible = steer ? (safety.hybrid_steer_sample && !safety.hybrid_native_steering &&
++  const bool eligible = steer ? (safety.hybrid_hold_candidate && !safety.hybrid_native_steering &&
 +                                 !safety.tesla_stock_lkas && !safety.steering_disengage) :
 +                                (safety.hybrid_long_sample && hybrid_long_ready() &&
 +                                 ((msg->data[2] & 3U) == 0U) && ((msg->data[1] >> 4) == 4U));

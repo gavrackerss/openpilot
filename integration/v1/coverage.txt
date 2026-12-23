@@ -1,15 +1,15 @@
 01 Host | Eight persistent configurations and mutual exclusion | Confirm physical TACC and steering handback
-02 Replay | Host encoder, private carrier rejection, timer wrap and malformed packets | Qualify ownership on both Pandas
-03 Replay | 3798 eligible observations after simulated measured-angle restart and VM ramp, ten disabled rejections unchanged | Reproduce on synchronized host inputs and verify actual handback
+02 Replay | Four stored segments, 11,695 paired host events and no mismatched host payloads; 3,383 jointly eligible longitudinal selections | Qualify ownership on both physical Pandas
+03 Replay | Four stored segments and 11,999 native steering carriers; 5,029 common applications were byte-exact. The bounded hold recovered 257 prior gaps without any candidate-only application while both references were enabled | Verify physical handback; retain strict rejection of 282 irregular carriers and 121 legacy requests outside the 1.0 restart envelope
 04 Replay | Sustained HSO, 149 and 150 frame delay, angle and stalk extensions, EPAS vetoes | Check failed rearm and physical override after the synthetic hands threshold sweep
 05 Host | Tap, blind spot, timeout and one-lane scenarios | Check other brands and simultaneous stalk events
-06 Replay | 512 readiness combinations and 64 route combinations | Verify native handback on recorded paired streams with indicator hold
+06 Replay | 512 readiness combinations, 64 route combinations and the recorded VERIFY_EPAS to OP_INDEPENDENT handover sequence | Verify native handback and indicator hold on target hardware
 07 Retired | Legacy cluster lane overlay removed | Native perception retained
 08 Replay | Decoded zero-speed and off-highway request bits in compiled observer, tested isolation and expiry | Verify actual ECU capability and separate standstill engagement on bench
 09 Replay | Unity and Hybrid experimental requests separated in host and observer, 128 combinations | Validate cold-start marker behaviour, keep cluster rewrite disabled
-10 Host | Default-off opposing physical torque blend before VM limits | Validate torque sign, tuning and HSO transitions
+10 Host | Default-off opposing physical torque blend before VM limits; 23,390 recorded serialized torque samples confirm signal coverage but not the private pre-nudge input | Validate physical torque sign, tuning and HSO transitions on target hardware
 11 Replay | Native 1.0 radar point schema, range, index, SGU and CAN faults, synthetic AEB only after excluding seven wrong-bus checksum failures | Verify offset and inversion, real AEB arbitration and radar mounting
-12 Replay | Pinned V229 differential replay, paired DBC output, standstill, pedal and native vetoes, 307 one-sided requests | Resolve independent carrier timing and verify synchronized handback
+12 Replay | Four-segment V229 replay: 3,383 joint selections, 462 chassis-only and 480 PT-only; all one-sided results resolve to missing carrier, cadence, readiness or gas veto and three paired events exceed the 12 ms skew bound | Resolve independent physical carrier timing and verify synchronized handback
 13 Host | Tesla-only brake gate, regen and non-Tesla baseline | Verify real controller state and fault response
 14 Host | Manual release, gas veto, one-second latch and bounded retries | Verify actual native resume acceptance
 15 Host | Full HW2 parser, unknown before first sample, seven exact detents, reserved fallback and both MPC branches | Verify physical stalk transitions and stale CAN behaviour
@@ -19,7 +19,7 @@
 19 Host | Compiled MPC on four synthetic lead scenes with and without traffic | Compare stuck leads, stale planner, map confidence, bootstrap and TACC with old controller
 20 Host | Pinned old two-horizon stop predicate, Tesla stopping ramp, release and lead veto tests | Compare recorded trajectories and stop-to-launch timing
 21 Host | Native AccelBoost suppression and filtered recovery, no second DEC planner | Compare real CTM and LS2 input traces and V232 release
-22 Host | Pinned 0.11.2 predictive guard in Tesla local longitudinal replay | Compare recorded turns, map interaction and remote runners
+22 Replay | Pinned 0.11.2 guard and native CurveSpeed replayed across 4,800 model frames; all 846 qualifying geometries and 166 engaged CurveSpeed offsets were on excluded big-model frames, while 197 eligible local frames contained no qualifying bend | Capture a local-model sharp turn, then compare the guard cap, CurveSpeed offset, map interaction and remote runners
 23 Host | Scarab LFS identity, Chestnut disabled, mocked detection and retry | Verify Scarab cold boot with and without a phone. Springbok is excluded
 24 Host | Real OPM10V3 and TSFDOM downloads, separate catalogue versions, missing-file rejection and failed refresh preservation | Test on-device selection, favourites, manager download and cache clearing
 25 Host | Protocol-5 buffer reading, packed split and combined dispatch, original split ONNX parser comparison and wrapper exit | Run a verified downloaded bundle on target QCOM

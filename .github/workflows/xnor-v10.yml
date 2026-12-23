@@ -110,6 +110,12 @@ jobs:
           python3 integration/v1/v229_reference.py "$RUNNER_TEMP/legacy_v229.h" > "$RUNNER_TEMP/reference.inc"
           cc -I"$RUNNER_TEMP" -Iopendbc_repo -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/v229_replay.c -lm -o "$RUNNER_TEMP/v229_replay"
           python3 integration/v1/v229_compare.py "$RUNNER_TEMP/v229_replay"
+          cc -Iopendbc_repo -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/steering_recorded_replay.c -lm -o "$RUNNER_TEMP/steering_recorded_replay"
+          git -C opendbc_repo fetch --depth=1 https://github.com/gavrackerss/opendbc.git fb31af2176e7d71f75b4a3db128c72667d6792c4
+          git -C opendbc_repo worktree add --detach "$RUNNER_TEMP/opendbc-v0112" fb31af2176e7d71f75b4a3db128c72667d6792c4
+          cc -I"$RUNNER_TEMP/opendbc-v0112" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/steering_v0112_replay.c -lm -o "$RUNNER_TEMP/steering_v0112_replay"
+          PYTHONPATH="$PWD:$PWD/opendbc_repo" .venv/bin/python integration/v1/recorded_control_evidence.py --help
+          PYTHONPATH="$PWD:$PWD/opendbc_repo" .venv/bin/python integration/v1/recorded_planner_evidence.py --help
           cc -Iopendbc_repo -std=gnu11 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/safety_replay.c -lm -o "$RUNNER_TEMP/safety_replay"
           "$RUNNER_TEMP/safety_replay"
           scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed

@@ -217,7 +217,7 @@ static void test_selection(bool steer, bool external) {
     bool valid = false;
     (void)safety_receive_packet(2, &native, &valid);
     assert(safety_states_equal() && safety_redundancy_fault == (scenario == 10));
-    assert(safety.hybrid_selected_op == (scenario == 0));
+    assert(safety.hybrid_selected_op == ((scenario == 0) || (steer && (scenario == 3))));
     if (scenario == 10) safety_redundancy_fault = false;  // simulated power cycle after fault injection
     if (scenario == 0) {
       assert(valid && native.data[0] == 0U);
@@ -227,7 +227,17 @@ static void test_selection(bool steer, bool external) {
       timer_cnt += period;
       native.data[last-1U] = steer ? 1U : 0x20U;
       native.data[last] = hybrid_sum(native.data, steer);
-      assert(safety_rx_hook(&native) && !safety.hybrid_selected_op);
+      assert(safety_rx_hook(&native) && safety.hybrid_selected_op == steer);
+      if (steer) {
+        timer_cnt += 20000U;
+        native.data[last-1U] = 2U;
+        native.data[last] = hybrid_sum(native.data, steer);
+        assert(safety_rx_hook(&native) && safety.hybrid_selected_op);
+        timer_cnt += 10001U;
+        native.data[last-1U] = 3U;
+        native.data[last] = hybrid_sum(native.data, steer);
+        assert(safety_rx_hook(&native) && !safety.hybrid_selected_op);
+      }
     }
   }
 }
