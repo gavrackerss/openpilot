@@ -45,16 +45,15 @@ tree = ast.parse(Path("opendbc_repo/opendbc/car/tesla/teslacan.py").read_text())
 encoder = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "create_fake_das_msg")
 namespace = {}
 exec(compile(ast.Module(body=[encoder], type_ignores=[]), "teslacan.py", "exec"), namespace)
-observer = source[source.index("static void hybrid_observe"):source.index("static bool rx_hook_copy")]
 assert "hybrid_observe(msg, safety_ts);\n    return false;" in source
+# Exercise the complete pinned safety implementation instead of extracting
+# an incomplete observer: newly added helpers must be compiled and executed.
 replay = """
 #include <assert.h>
-#include <stdint.h>
-#include <stdbool.h>
-typedef struct { unsigned bus, data_len_code, extended, fd, returned, rejected; uint8_t data[8]; } CANPacket_t;
-struct { uint8_t hybrid_capabilities; uint32_t hybrid_seen_us, hybrid_steer_us, hybrid_long_us; bool hybrid_long_sample; bool hybrid_hold_candidate, hybrid_observed, hybrid_steer_sample, hybrid_v221_requested, hybrid_v229_requested; } safety;
-""" + observer + """
+#include "opendbc/safety/tests/libsafety/safety.c"
 int main(void) {
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 16U | 64U | 1U) == 0);
+  SAFETY_SET(controls_allowed, true);
   CANPacket_t p = {.data_len_code=8};
   uint32_t t = UINT32_MAX - 90000U;
 """
@@ -87,6 +86,8 @@ for field in ('bus', 'extended', 'fd', 'returned', 'rejected', 'data_len_code'):
 """
 with tempfile.TemporaryDirectory() as tmp:
   exe = Path(tmp) / "observer"
-  subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", exe], input=replay + "}\n", text=True, check=True)
+  subprocess.run(["cc", "-Iopendbc_repo", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                  "-Wno-pointer-to-int-cast", "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
+                  "-x", "c", "-", "-lm", "-o", exe], input=replay + "}\n", text=True, check=True)
   subprocess.run([exe], check=True)
 print("128 capability cases, 32 host carrier combinations, expiry across timer wrap and six malformed headers passed")
