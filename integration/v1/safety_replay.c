@@ -171,6 +171,59 @@ static void test_handover(void) {
   puts("Hybrid handover expiry, six vetoes, no stale revival and mirrored re-entry tests passed");
 }
 
+// Regressions for vetoes which leave controls_allowed true. A held template
+// must not become eligible again when a transient veto clears.
+static void test_transient_steer_veto(void) {
+  CANPacket_t heartbeat = {.addr=0x659, .data_len_code=8, .data={[5]=0x48}};
+  CANPacket_t steer = {.addr=0x488, .data_len_code=4, .data={0x40,0,0x41,0x0d}};
+  CANPacket_t unrelated = {.addr=0x123, .data_len_code=8};
+  for (int veto=0; veto<4; ++veto) {
+    reset_mode(81);
+    timer_cnt = 0U;
+    SAFETY_SET(controls_allowed, true);
+    assert(!safety_tx_hook(&heartbeat));
+    assert(!safety_tx_hook(&steer) && safety.hybrid_hold_candidate);
+    timer_cnt += 10000U;
+    switch (veto) {
+      case 0: SAFETY_SET(gas_pressed, true); break;
+      case 1: SAFETY_SET(hybrid_main_braking, true); break;
+      case 2: SAFETY_SET(safety_rx_checks_invalid, true); break;
+      case 3: SAFETY_SET(tesla_stock_lkas, true); break;
+    }
+    (void)safety_rx_hook(&unrelated);
+    assert(!safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+    // A new host request while still vetoed must also be rejected.
+    assert(!safety_tx_hook(&steer) && !safety.hybrid_hold_candidate);
+    timer_cnt += 10000U;
+    SAFETY_SET(gas_pressed, false);
+    SAFETY_SET(hybrid_main_braking, false);
+    SAFETY_SET(safety_rx_checks_invalid, false);
+    SAFETY_SET(tesla_stock_lkas, false);
+    (void)safety_rx_hook(&unrelated);
+    assert(!safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+    assert(!safety_tx_hook(&steer) && safety.hybrid_hold_candidate);
+    assert(safety_states_equal() && !safety_redundancy_fault);
+  }
+  for (int event=0; event<2; ++event) {
+    reset_mode(81);
+    timer_cnt = 0U;
+    SAFETY_SET(controls_allowed, true);
+    assert(!safety_tx_hook(&heartbeat));
+    assert(!safety_tx_hook(&steer) && safety.hybrid_hold_candidate);
+    timer_cnt += 10000U;
+    if (event == 0) {
+      // Missing checked RX messages makes the native health tick exit controls.
+      safety_tick();
+    } else {
+      safety_heartbeat(false);
+      for (int i=0; i<3; ++i) safety_heartbeat_check();
+    }
+    assert(!safety.controls_allowed && !safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+    assert(safety_states_equal() && !safety_redundancy_fault);
+  }
+  puts("Four transient vetoes, RX health tick and heartbeat loss revoke held steering");
+}
+
 static void test_selection(bool steer, bool external) {
   unsigned period = steer ? 20000U : 40000U;
   for (int scenario = 0; scenario <= 12; ++scenario) {
@@ -248,6 +301,7 @@ int main(void) {
   test_selection(false, true);
   puts("39 dual-copy ownership scenarios passed for steering, chassis and powertrain");
   test_handover();
+  test_transient_steer_veto();
   for (int sign=-1; sign<=1; sign+=2) {
     test_reentry_sequence(sign, false);
     test_reentry_sequence(sign, true);

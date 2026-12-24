@@ -38,6 +38,14 @@ def check_legacy(controller):
   print('804 continuous steering limit comparisons passed')
   from types import SimpleNamespace as NS
   from opendbc.car.tesla.values import STEER_THRESHOLD
+  from opendbc.car.tesla.carstate import _fresh_epas_torque
+  for age, timestamp, torque, expected in [(0, 100, 1., 1.), (60_000_000, 100, -1., -1.),
+                                            (60_000_001, 100, 1., math.nan), (0, 0, 0., math.nan),
+                                            (-1, 100, 1., math.nan), (0, 100, math.inf, math.nan)]:
+    parser = NS(ts_nanos={"EPAS": {"torque": timestamp}}, _last_update_nanos=timestamp+age)
+    result = _fresh_epas_torque(parser, "EPAS", "torque", torque)
+    assert (math.isnan(result) if math.isnan(expected) else result == expected)
+    assert math.isnan(_fresh_epas_torque(parser, "OTHER", "torque", torque))
   assert not controller._vtb
   for sign in (-1.,1.):
     cs=NS(out=NS(steeringAngleDeg=3.,steeringTorque=2.*sign),physical_steer_torque=-sign*STEER_THRESHOLD)

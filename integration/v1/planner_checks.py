@@ -14,6 +14,7 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState, LongCont
 from openpilot.selfdrive.controls.lib.drive_helpers import should_stop
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from recorded_dynamics_evidence import planner_decision
 
 legacy=ast.parse(Path(sys.argv[1]).read_text())
 nodes=[n for n in legacy.body if (isinstance(n,ast.Assign) and n.targets[0].id.startswith('_LOW_SPEED_TURN_'))
@@ -101,14 +102,17 @@ for speed,dist,lead_speed in [(0.,4.,0.),(5.,12.,0.),(13.,32.,5.),(10.,40.,10.)]
       raise AssertionError('solver reset')
     p.mpc.reset=reject_reset
     for _ in range(20):
-      p.update(s)
+      candidates, offset = planner_decision(p, s)
+      assert len(candidates) == 3 and math.isfinite(offset)
       assert np.isfinite(p.v_desired_trajectory).all() and ACCEL_MIN<=p.output_a_target<=ACCEL_MAX
+      assert math.isclose(p.output_a_target, np.clip(min(a for a, _, _ in candidates), ACCEL_MIN, ACCEL_MAX))
+      assert p.output_should_stop == any(stop for _, _, stop in candidates)
     outputs.append(float(p.output_a_target))
     if speed==0 and lead:
       assert p.output_should_stop
     s['modelV2'].action.shouldStop=True
-    p.update(s)
-    assert p.output_should_stop
+    candidates, _ = planner_decision(p, s)
+    assert candidates[2][2] and p.output_should_stop
   print('Ego, range, lead speed, open and lead accelerations',speed,dist,lead_speed,outputs)
   assert outputs[1]<=outputs[0]+1e-4
 print('Compiled MPC, both stalk paths, stopped, closing, matched and empty lead scenes passed')

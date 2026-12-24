@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2007 @@
+@@ -1,81 +1,2009 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -71,11 +71,11 @@
 +
  from opendbc.can import CANPacker
 -from opendbc.car import Bus
+-from opendbc.car.lateral import apply_steer_angle_limits_vm
 +from opendbc.car import Bus, structs
 +from opendbc.car.common.conversions import Conversions as CV
-+from opendbc.car.interfaces import CarControllerBase
- from opendbc.car.lateral import apply_steer_angle_limits_vm
--from opendbc.car.interfaces import CarControllerBase
+ from opendbc.car.interfaces import CarControllerBase
++from opendbc.car.lateral import apply_steer_angle_limits_vm
 +
  from opendbc.car.tesla.teslacan import TeslaCAN
 -from opendbc.car.tesla.teslacan_legacy import TeslaCANRaven
@@ -198,9 +198,6 @@
 -    self.apply_angle_last = 0
 -    self.packer = CANPacker(dbc_names[Bus.party])
 -    self.tesla_can = TeslaCAN(CP, self.packer)
--
--    # Vehicle model used for lateral limiting
--    self.VM = VehicleModel(get_safety_CP())
 +  def __new__(cls, dbc_names, CP, VM=None):
 +    # Preserve native XNOR 1.0 non-legacy vehicle actuation without regressions.
 +    if cls is CarController and (CP.carFingerprint not in LEGACY_CARS or CP.carFingerprint == CAR.TESLA_MODEL_S_HW3):
@@ -346,7 +343,9 @@
 +    self._automated_cruise_action_time_ms = 0
 +    self._prev_cruise_buttons = BTN_IDLE
 +
-+
+ 
+-    # Vehicle model used for lateral limiting
+-    self.VM = VehicleModel(get_safety_CP())
 +    self._stw_seed = None
 +    self._stw_seed_bus = int(CANBUS.party)
 +    self._stw_last_send_frame = -100000
@@ -1421,7 +1420,6 @@
 -    # When enabling in a tight curve, we wait until user reduces steering force to start steering.
 -    # Canceling is done on rising edge and is handled generically with CC.cruiseControl.cancel
 -    lat_active = CC.latActive and CS.hands_on_level < 3
--
 +    # 0.11.1 CarInterface.post_update parity: HSO owns the timed human-control
 +    # numb window. 0.11.2 removed post_update from the interface lifecycle, so
 +    # run the unchanged HSO state machine here where CC.latActive and actuators
@@ -1435,7 +1433,14 @@
 +      ))
 +    except Exception:
 +      CS.human_control = False
-+
+ 
+-    if self.frame % 2 == 0:
+-      # Angular rate limit based on speed
+-      self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
+-                                                          lat_active, CarControllerParams, self.VM)
+-      if isinstance(self.tesla_can, TeslaCANRaven):
+-        cntr = (self.frame // 2) % 16
+-        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
 +    self._track_human_cruise_actions(CS)
 +
 +
@@ -1608,7 +1613,8 @@
 +      if op_enabled and not raw_native_lkas:
 +        self._process_stalk_actions(CS, can_sends)
 +        autoresume_stalk_sent = self._v241_auto_resume_stalk(CC, CS, can_sends, native_lkas=raw_native_lkas)
-+      else:
+       else:
+-        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
 +        # Still observe/reset the brake-cycle latch even when native Tesla LKAS owns
 +        # the stalk lifecycle; never emit a competing synthetic RES in that state.
 +        self._v241_auto_resume_stalk(CC, CS, can_sends, native_lkas=raw_native_lkas)
@@ -1624,7 +1630,10 @@
 +          self._stw_release_frame = -1
 +      if not autoresume_stalk_sent:
 +        self._speed_limit_sync(CC, CS, can_sends)
-+
+ 
+-    if self.frame % 10 == 0 and self.CP.carFingerprint not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1, ):
+-      cntr = (self.frame // 10) % 16
+-      can_sends.append(self.tesla_can.create_steering_allowed(cntr))
 +    # Normal xnor: OP owns lateral directly only in Autopilot Disabled mode.
 +    # V180 Hybrid uses the genuine AP 0x488 stream as a carrier whether Tesla Autosteer is idle
 +    # (controlType=0) or active. OP never becomes a second physical sender: userspace emits a
@@ -1634,7 +1643,14 @@
 +    # Tesla's native hands-on supervision lifecycle).
 +    hybrid_carrier_overlay = bool(hybrid_native_ap)
 +    native_ap_lateral_active = bool(getattr(cs_out, "stockLkas", False)) if cs_out is not None else False
-+
+ 
+-    # Longitudinal control
+-    if self.CP.openpilotLongitudinalControl:
+-      if self.frame % 4 == 0:
+-        state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
+-        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+-        cntr = (self.frame // 4) % 8
+-        can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.out.gasPressed))
 +    # V211: genuine native 0x488 ownership and OP's independent lane-change
 +    # request are mutually exclusive. Tesla state 4 does not grant OP actuator
 +    # authority; OP can run on the genuine idle carrier only after native LKAS
@@ -1681,7 +1697,7 @@
 +          cloudlog.warning('[XNOR_V210_ALC_LIMIT] native_unavailable=4 OP_plan_active=1 '
 +                           'physical_steering_still_subject_to_native_10deg_guard; no_forced_takeover')
 +          self._v210_alc_conflict_log_frame = int(self.frame)
-+
+ 
 +    # XNOR_V186_HYBRID_EAC_RECOVERY:
 +    # The V185 logs prove that after a physical co-op takeover Tesla can drop native Autosteer
 +    # (raw 0x488 type 1 -> 0) while OP stays enabled and keeps overlaying type-1 steering onto the
@@ -1709,7 +1725,11 @@
 +      if native_ap_lateral_active and eac_status_raw == 2 and eac_error_raw == 0:
 +        self._hybrid_drop_frame = -1
 +      self._hybrid_native_lkas_prev = bool(native_ap_lateral_active)
-+    else:
+     else:
+-      # Increment counter so cancel is prioritized even without openpilot longitudinal
+-      if CC.cruiseControl.cancel:
+-        cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
+-        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
 +      self._hybrid_eac_recovery = False
 +      self._hybrid_native_lkas_prev = False
 +
@@ -1725,6 +1745,8 @@
 +      (autopilot_disabled or hybrid_carrier_overlay) and
 +      (not CS.out.cruiseState.standstill) and
 +      (not human_control_blocks_lateral) and
++      # A stale physical EPAS sample must not become a fresh VTB steering request.
++      (not self._vtb or math.isfinite(getattr(CS, "physical_steer_torque", math.nan))) and
 +      (not steer_inhibit)
 +    )
 +
@@ -1864,40 +1886,13 @@
 +      hybrid_owned = hybrid_owned and v212_ready
 +    restart = self._hybrid_steering_cycle(hybrid_owned)
 +    # Steering (50Hz)
-     if self.frame % 2 == 0:
--      # Angular rate limit based on speed
--      self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
--                                                          lat_active, CarControllerParams, self.VM)
--      if isinstance(self.tesla_can, TeslaCANRaven):
--        cntr = (self.frame // 2) % 16
--        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
++    if self.frame % 2 == 0:
 +      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
 +          native_alc_owns_steer or native_alc_handback or blocked_alc or
 +          (int(self.frame) < int(self._steer_warmup_until_frame)) or
 +          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
 +        apply_angle = float(CS.out.steeringAngleDeg)
-       else:
--        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
--
--    if self.frame % 10 == 0 and self.CP.carFingerprint not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1, ):
--      cntr = (self.frame // 10) % 16
--      can_sends.append(self.tesla_can.create_steering_allowed(cntr))
--
--    # Longitudinal control
--    if self.CP.openpilotLongitudinalControl:
--      if self.frame % 4 == 0:
--        state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
--        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
--        cntr = (self.frame // 4) % 8
--        can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.out.gasPressed))
--
--    else:
--      # Increment counter so cancel is prioritized even without openpilot longitudinal
--      if CC.cruiseControl.cancel:
--        cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
--        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
--
--    # TODO: HUD control
++      else:
 +        desired_angle = self._lane_positioned_target_angle(
 +          float(actuators.steeringAngleDeg),
 +          float(CS.out.steeringAngleDeg),
@@ -2078,7 +2073,8 @@
 +    # V229 Unity-style stop-and-go DAS_control templates (both pandas).
 +    if self._v229_stopgo_selected and self.CP.openpilotLongitudinalControl:
 +      self._v229_stopgo_long(CC, CS, can_sends)
-+
+ 
+-    # TODO: HUD control
      new_actuators = actuators.as_builder()
 -    new_actuators.steeringAngleDeg = self.apply_angle_last
 +    new_actuators.steeringAngleDeg = float(self.apply_angle_last)
@@ -2087,7 +2083,7 @@
      return new_actuators, can_sends
 --- a/opendbc_repo/opendbc/car/tesla/carstate.py
 +++ b/opendbc_repo/opendbc/car/tesla/carstate.py
-@@ -1,13 +1,89 @@
+@@ -1,13 +1,96 @@
  import copy
 +import math
 +import time
@@ -2139,6 +2135,13 @@
 +    return False
 +  return not (hybrid_native_ap and eac_error_code == "EAC_ERROR_HANDS_ON")
 +
++
++def _fresh_epas_torque(parser, message: str, signal: str, torque: float) -> float:
++  """Do not turn CANParser's cached signal into a current physical torque sample."""
++  ts = parser.ts_nanos.get(message, {}).get(signal, 0)
++  age = parser._last_update_nanos - ts
++  return float(torque) if ts > 0 and 0 <= age <= 60_000_000 and math.isfinite(torque) else math.nan
++
  
  class CarState(CarStateBase):
 +  def __new__(cls, CP):
@@ -2178,7 +2181,7 @@
      self.can_define = CANDefine(DBC[CP.carFingerprint][Bus.party])
  
      if self.CP.carFingerprint in LEGACY_CARS:
-@@ -35,7 +111,641 @@ class CarState(CarStateBase):
+@@ -35,7 +118,641 @@ class CarState(CarStateBase):
      self.cruise_enabled_prev = False
  
      self.hands_on_level = 0
@@ -2820,7 +2823,7 @@
  
    def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
      autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
-@@ -46,6 +756,7 @@ class CarState(CarStateBase):
+@@ -46,6 +763,7 @@ class CarState(CarStateBase):
      self.autopark_prev = autopark_now
      self.cruise_enabled_prev = cruise_enabled
  
@@ -2828,7 +2831,7 @@
    def update(self, can_parsers) -> structs.CarState:
      if self.CP.carFingerprint in LEGACY_CARS:
        return self.update_legacy(can_parsers)
-@@ -56,20 +767,56 @@ class CarState(CarStateBase):
+@@ -56,20 +774,56 @@ class CarState(CarStateBase):
  
      # Vehicle speed
      ret.vEgoRaw = cp_party.vl["DI_speed"]["DI_vehicleSpeed"] * CV.KPH_TO_MS
@@ -2882,11 +2885,11 @@
      ret.steeringAngleDeg = -epas_status["EPAS3S_internalSAS"]
      ret.steeringRateDeg = -cp_ap_party.vl["SCCM_steeringAngleSensor"]["SCCM_steeringAngleSpeed"]
      ret.steeringTorque = -epas_status["EPAS3S_torsionBarTorque"]
-+    self.physical_steer_torque = float(ret.steeringTorque)  # before synthetic ALC nudge
++    self.physical_steer_torque = _fresh_epas_torque(cp_party, "EPAS3S_sysStatus", "EPAS3S_torsionBarTorque", ret.steeringTorque)
  
      # stock handsOnLevel uses >0.5 for 0.25s, but is too slow
      ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)
-@@ -77,31 +824,150 @@ class CarState(CarStateBase):
+@@ -77,31 +831,150 @@ class CarState(CarStateBase):
      eac_status = self.can_define.dv["EPAS3S_sysStatus"]["EPAS3S_eacStatus"].get(int(epas_status["EPAS3S_eacStatus"]), None)
      ret.steerFaultPermanent = eac_status == "EAC_FAULT"
      ret.steerFaultTemporary = eac_status == "EAC_INHIBITED"
@@ -3048,7 +3051,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_define.dv["DI_systemStatus"]["DI_gear"].get(int(cp_party.vl["DI_systemStatus"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -109,8 +975,18 @@ class CarState(CarStateBase):
+@@ -109,8 +982,18 @@ class CarState(CarStateBase):
      ret.doorOpen = cp_party.vl["UI_warning"]["anyDoorOpen"] == 1
  
      # Blinkers
@@ -3069,7 +3072,7 @@
  
      # Seatbelt
      ret.seatbeltUnlatched = cp_party.vl["UI_warning"]["buckleStatus"] != 1
-@@ -119,24 +995,155 @@ class CarState(CarStateBase):
+@@ -119,24 +1002,155 @@ class CarState(CarStateBase):
      ret.leftBlindspot = cp_ap_party.vl["DAS_status"]["DAS_blindSpotRearLeft"] != 0
      ret.rightBlindspot = cp_ap_party.vl["DAS_status"]["DAS_blindSpotRearRight"] != 0
  
@@ -3228,7 +3231,7 @@
    def update_legacy(self, can_parsers) -> structs.CarState:
      cp_party = can_parsers[Bus.party]
      cp_ap_party = can_parsers[Bus.ap_party]
-@@ -147,12 +1154,44 @@ class CarState(CarStateBase):
+@@ -147,53 +1161,171 @@ class CarState(CarStateBase):
  
      # Vehicle speed
      ret.vEgoRaw = cp_chassis.vl["ESP_B"]["ESP_vehicleSpeed"] * CV.KPH_TO_MS
@@ -3274,9 +3277,12 @@
      ret.brakePressed = cp_chassis.vl["BrakeMessage"]["driverBrakeStatus"] == 2
  
      # Steering wheel
-@@ -161,39 +1200,127 @@ class CarState(CarStateBase):
-     else:
-       epas_status = cp_chassis.vl["EPAS_sysStatus"]
+-    if self.CP.carFingerprint == CAR.TESLA_MODEL_S_HW3:
+-      epas_status = cp_party.vl["EPAS_sysStatus"]
+-    else:
+-      epas_status = cp_chassis.vl["EPAS_sysStatus"]
++    epas_parser = cp_party if self.CP.carFingerprint == CAR.TESLA_MODEL_S_HW3 else cp_chassis
++    epas_status = epas_parser.vl["EPAS_sysStatus"]
      self.hands_on_level = epas_status["EPAS_handsOnLevel"]
 +    self.eac_status_raw = int(epas_status["EPAS_eacStatus"])
 +    self.eac_error_code_raw = int(epas_status["EPAS_eacErrorCode"])
@@ -3284,7 +3290,7 @@
      ret.steeringAngleDeg = -epas_status["EPAS_internalSAS"]
      ret.steeringRateDeg = -cp_chassis.vl["STW_ANGLHP_STAT"]["StW_AnglHP_Spd"]
      ret.steeringTorque = -epas_status["EPAS_torsionBarTorque"]
-+    self.physical_steer_torque = float(ret.steeringTorque)  # before synthetic ALC nudge
++    self.physical_steer_torque = _fresh_epas_torque(epas_parser, "EPAS_sysStatus", "EPAS_torsionBarTorque", ret.steeringTorque)
  
      # stock handsOnLevel uses >0.5 for 0.25s, but is too slow
      ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > STEER_THRESHOLD, 5)
@@ -3412,7 +3418,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_defines["DI_torque2"]["DI_gear"].get(int(cp_chassis.vl["DI_torque2"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -202,12 +1329,17 @@ class CarState(CarStateBase):
+@@ -202,12 +1334,17 @@ class CarState(CarStateBase):
      ret.doorOpen = any((self.can_defines["GTW_carState"][door].get(int(cp_chassis.vl["GTW_carState"][door]), "OPEN") == "OPEN") for door in DOORS)
  
      # Blinkers
@@ -3436,7 +3442,7 @@
  
      # Seatbelt
      if self.CP.flags & TeslaLegacyParams.NO_SDM1:
-@@ -215,34 +1347,188 @@ class CarState(CarStateBase):
+@@ -215,34 +1352,188 @@ class CarState(CarStateBase):
      else:
        ret.seatbeltUnlatched = cp_chassis.vl["SDM1"]["SDM_bcklDrivStatus"] != 1
  

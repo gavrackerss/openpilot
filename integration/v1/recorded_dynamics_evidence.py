@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ MESSAGE_MAX_AGE_NS = 100_000_000
 EPAS_DBC = DBC('tesla_can').msgs[EPAS_ADDRESS]
 PLANNER_SERVICES = ('carState', 'controlsState', 'selfdriveState', 'radarState', 'vehicleParameters')
 PLAN_SOURCES = {value: name for name, value in log.LongitudinalPlan.LongitudinalPlanSource.schema.enumerants.items()}
+DECISION_NAMES = ('mpc', 'cruise', 'e2e')
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,79 @@ def stop_comparison(predicate, cp, speeds, accels, ego: float) -> tuple[bool, bo
 
 def fresh(entry, now: int, max_age: int) -> bool:
   return entry is not None and 0 <= now - entry[0] <= max_age
+
+
+def planner_decision(planner, sm):
+  """Observe the exact candidates from the actual compiled planner update.
+
+  This profiles one offline call; no modifications to the planner, solver,
+  arbitration, state, or IPC are needed. Fail if the source layout changes.
+  """
+  observed = []
+  code = planner.update.__func__.__code__
+
+  def profile(frame, event, _arg):
+    if frame.f_code is code and event == 'return':
+      local = frame.f_locals
+      if 'candidates' in local and 'curve_offset' in local:
+        observed.append((tuple((float(a), int(source), bool(stop)) for a, source, stop in local['candidates']),
+                         float(local['curve_offset'])))
+
+  previous = sys.getprofile()
+  if previous is not None:
+    raise RuntimeError('planner decision audit requires an isolated profiler')
+  sys.setprofile(profile)
+  try:
+    planner.update(sm)
+  finally:
+    sys.setprofile(previous)
+  if len(observed) != 1 or len(observed[0][0]) != len(DECISION_NAMES):
+    raise RuntimeError('planner candidate layout changed')
+  candidates, curve_offset = observed[0]
+  if any(stop for _, _, stop in candidates) != bool(planner.output_should_stop):
+    raise RuntimeError('candidate stop flags do not match final arbitration')
+  if not np.isfinite([*(a for a, _, _ in candidates), curve_offset]).all():
+    raise RuntimeError('non-finite planner candidate')
+  return candidates, curve_offset
+
+
+def attribute_disagreement(counts, scope, planner, candidates, curve_offset, plan, model, cs, state, predicate, cp):
+  # These are exact, contemporaneous selected candidates. Historical final
+  # output and trajectory are serialized; the complete old arbitration set
+  # was not recorded. Do not pretend an inferred old gate is a trace.
+  delta = float(planner.output_a_target) - float(plan.aTarget)
+  selected = min(range(len(candidates)), key=lambda i: candidates[i][0])
+  historical_source = PLAN_SOURCES.get(int(plan.longitudinalPlanSource.raw), 'unknown')
+  old_experimental = bool(state.deprecated.experimentalMode)
+  if planner.output_should_stop and not plan.shouldStop:
+    flags = '+'.join(name for name, (_, _, stop) in zip(DECISION_NAMES, candidates, strict=True) if stop)
+    counts[f'attribution_{scope}_extra_stop_{flags}'] += 1
+    if old_experimental:
+      counts[f'attribution_{scope}_extra_stop_old_experimental'] += 1
+    # Apply the legacy two-horizon predicate to the NEW MPC trajectory;
+    # only a diagnostic comparison, never a substitute for native stops.
+    old_mpc_stop, _ = stop_comparison(predicate, cp, planner.v_desired_trajectory,
+                                      planner.a_desired_trajectory, float(cs.vEgo))
+    counts[f'attribution_{scope}_extra_stop_legacy_predicate_on_new_mpc'] += old_mpc_stop
+
+  if abs(delta) <= .5:
+    return
+  prefix = f'attribution_{scope}_material'
+  counts[f'{prefix}_selected_{DECISION_NAMES[selected]}'] += 1
+  counts[f'{prefix}_historical_{historical_source}'] += 1
+  counts[f'{prefix}_old_experimental'] += old_experimental
+  raw_model = float(model.action.desiredAcceleration)
+  if selected == 2:
+    counts[f'{prefix}_e2e_raw_already_lower'] += float(plan.aTarget) - raw_model > .5
+    counts[f'{prefix}_e2e_curve_offset'] += abs(curve_offset) > 1e-6
+    counts[f'{prefix}_e2e_boost_changed'] += abs(candidates[2][0] - raw_model - curve_offset) > 1e-6
+    counts[f'{prefix}_e2e_old_non_e2e_and_lead'] += (
+      historical_source != 'e2e' and plan.hasLead and float(plan.aTarget) - raw_model > .5
+    )
+  if selected == 0 and len(plan.speeds) == CONTROL_N and len(plan.accels) == CONTROL_N:
+    historical_mpc = get_accel_from_plan(plan.speeds, plan.accels, T_IDXS,
+                                        float(cp.longitudinalActuatorDelay) + DT_MDL)
+    counts[f'{prefix}_mpc_lower_than_historical_mpc'] += bool(historical_mpc - candidates[0][0] > .5)
 
 
 def self_test(predicate):
@@ -304,7 +379,7 @@ def analyse(rlog: Path, predicate, run_planner: bool) -> Counter:
 
         planner.mpc.reset = count_reset
         counts['planner_initialisations'] += 1
-      planner.update(sm)
+      candidates, curve_offset = planner_decision(planner, sm)
       previous_solver_time = now
       counts['solver_frames'] += 1
       guard = getattr(planner, 'turn_guard', None)
@@ -335,6 +410,8 @@ def analyse(rlog: Path, predicate, run_planner: bool) -> Counter:
           counts[f'solver_delta_{scope}_same_radar_frame'] += int(sm['radarState'].mdMonoTime) == model_time
           source = PLAN_SOURCES.get(int(planner.mpc.source), 'unknown')
           counts[f'solver_delta_{scope}_source_{source}'] += 1
+        attribute_disagreement(counts, scope, planner, candidates, curve_offset, plan, model, cs,
+                               sm['selfdriveState'], predicate, params)
 
     # Count only complete, contiguous recorded final stop-to-release edges.
     if active and not cs.brakePressed and not cs.gasPressed:
@@ -368,14 +445,14 @@ def main() -> None:
   for rlog in args.rlog:
     totals.update(analyse(rlog, predicate, args.compiled_planner))
   args.output.parent.mkdir(parents=True, exist_ok=True)
-  manifest = {'segments': len(args.rlog), 'aggregate': dict(sorted(totals.items())),
+  manifest = {'segments': len(args.rlog), 'aggregate': {key: int(value) for key, value in sorted(totals.items())},
               'compiled_planner': args.compiled_planner,
               'legacy_planner_sha256': hashlib.sha256(args.legacy_planner.read_bytes()).hexdigest()}
   if args.compiled_planner:
     from openpilot.selfdrive.controls.lib import longitudinal_planner
     manifest['replayed_planner_sha256'] = hashlib.sha256(Path(longitudinal_planner.__file__).read_bytes()).hexdigest()
   args.output.write_text(json.dumps(manifest, indent=2) + '\n')
-  print(json.dumps(dict(sorted(totals.items())), indent=2))
+  print(json.dumps(manifest['aggregate'], indent=2))
 
 
 if __name__ == '__main__':

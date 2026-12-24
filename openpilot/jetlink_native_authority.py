@@ -75,6 +75,14 @@ class _MMsgHdr(ctypes.Structure):
   _fields_ = [("msg_hdr", _MsgHdr), ("msg_len", ctypes.c_uint)]
 
 
+class DatagramBatchError(OSError):
+  """Preserve progress across a failed multi-call sendmmsg batch."""
+  def __init__(self, code: int, message: str, submitted: int, calls: int):
+    super().__init__(code, message)
+    self.submitted = submitted
+    self.calls = calls
+
+
 def udp_sendmmsg(sock: socket.socket, datagrams) -> tuple[int, int]:
   """Send the proven Jetlink UDP fragments without a legacy migration import."""
   libc = ctypes.CDLL(None, use_errno=True)
@@ -123,12 +131,15 @@ def udp_sendmmsg(sock: socket.socket, datagrams) -> tuple[int, int]:
       code = ctypes.get_errno()
       if code == errno.EINTR:
         continue
-      raise OSError(code, "sendmmsg USB UDP upload failed")
+      raise DatagramBatchError(code, "sendmmsg USB UDP upload failed", submitted, calls)
     if ret == 0:
-      raise ConnectionError("Jetlink sendmmsg submitted no datagrams")
+      raise DatagramBatchError(errno.EIO, "Jetlink sendmmsg submitted no datagrams", submitted, calls)
+    if ret > len(datagrams) - submitted:
+      raise DatagramBatchError(errno.EIO, "Jetlink sendmmsg returned invalid count", submitted + ret, calls)
     for i in range(submitted, submitted + ret):
       if msg_array[i].msg_len != totals[i]:
-        raise ConnectionError(f"Short Jetlink UDP datagram: {msg_array[i].msg_len}/{totals[i]}")
+        raise DatagramBatchError(errno.EIO, f"Short Jetlink UDP datagram: {msg_array[i].msg_len}/{totals[i]}",
+                                 submitted + ret, calls)
     submitted += ret
   return submitted, calls
 
@@ -379,6 +390,11 @@ def _pixel_transport(host: str, port: int):
           bufsize=1,
         )
         self._ncm_monitor_proc = proc
+        # close() may win the race while Popen is still creating the child.
+        # Do not block on stdout waiting for the next kernel message in that
+        # case; the finally block terminates and reaps the retired watcher.
+        if self._ncm_monitor_stop.is_set():
+          return
         if proc.stdout is None:
           raise RuntimeError("dmesg monitor has no stdout")
         for line in proc.stdout:
@@ -413,6 +429,7 @@ def _pixel_transport(host: str, port: int):
             proc.wait(timeout=0.5)
           except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=0.5)
 
     def _start_cdc_ncm_monitor(self) -> None:
       if self._ncm_monitor_thread is not None and self._ncm_monitor_thread.is_alive():
@@ -436,7 +453,16 @@ def _pixel_transport(host: str, port: int):
         proc.terminate()
 
     def use_datagrams(self, port: int, token: int) -> bool:
+      if udp_quarantined():
+        # Do not change an existing UDP session to TCP in place. It must
+        # fail normally; a fresh connection can negotiate proved TCP.
+        return False
       enabled = super().use_datagrams(port, token)
+      if enabled and udp_quarantined():
+        # A different session/early-frame failure raced the HELLO offer.
+        # This transport is not yet authoritative.
+        self.stop_datagrams()
+        return False
       if enabled:
         self._start_cdc_ncm_monitor()
       return enabled
@@ -465,6 +491,7 @@ def _pixel_transport(host: str, port: int):
     def _send_infer_tcp(self, msg_type: int, seq: int, parts=(), flags: int = 0,
                         timeout: float | None = None) -> bool:
       """Send one complete inference request on the ordered TCP control stream."""
+      parts = tuple(parts)
       stream_bytes = sum(memoryview(part).nbytes for part in self._frame(msg_type, seq, parts, flags))
       started = time.perf_counter()
       self.last_send = {
@@ -510,6 +537,12 @@ def _pixel_transport(host: str, port: int):
           f"pre-failure CDC-NCM warning; proved TCP fallback required: "
           f"{self._preemptive_tcp_reason}"
         )
+      if udp_quarantined():
+        # A hard ahead-send error or another transport can quarantine UDP
+        # without setting this transport's CDC-NCM warning field.
+        if not wait:
+          return False
+        raise LinkError("UDP quarantined; proved TCP fallback required")
       if self._udp is None:
         raise LinkError('Pixel UDP not negotiated')
       udp, token = self._udp
@@ -565,11 +598,16 @@ def _pixel_transport(host: str, port: int):
         sent, calls = udp_sendmmsg(udp, pieces)
         self.last_send.update(sent=sent, calls=calls)
       except OSError as exc:
-        self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno)
+        submitted = getattr(exc, 'submitted', 0)
+        calls = getattr(exc, 'calls', 1)
+        self.last_send.update(error=f'{type(exc).__name__}: {exc}', errno=exc.errno,
+                              sent=submitted, calls=calls)
         self.send_totals['errors'] += 1
-        # Preserve the proven one-off EINVAL recovery from PR #38.
-        if exc.errno != errno.EINVAL:
-          quarantine_udp(f'UDP sendmmsg failed: {type(exc).__name__}: {exc}', self)
+        # Retrying the complete message is valid only before any fragment
+        # was accepted. Never replay a partially delivered batch or switch
+        # an authoritative session's transport without a fresh proof.
+        if exc.errno != errno.EINVAL or submitted != 0:
+          quarantine_udp(f'UDP sendmmsg failed after {submitted}/{len(pieces)} datagrams: {type(exc).__name__}: {exc}', self)
           raise LinkError(f'Pixel USB datagram upload failed: {exc}') from exc
         self.send_totals['einval_retries'] += 1
         sent = 0

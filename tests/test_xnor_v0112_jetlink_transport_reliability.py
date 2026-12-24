@@ -35,7 +35,7 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     self.assertIn("'datagrams': len(pieces)", source)
     self.assertIn("'send_ms'", source)
     self.assertIn("udp_sendmmsg(udp, pieces)", source)
-    self.assertIn("if exc.errno != errno.EINVAL:", source)
+    self.assertIn("if exc.errno != errno.EINVAL or submitted != 0:", source)
     self.assertIn("sendmmsg EINVAL recovered by serial USB UDP retry", source)
 
   def test_small_payload_experiment_is_absent_from_production(self):
@@ -85,6 +85,102 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     self.assertEqual((sent, calls), (2, 1))
     self.assertEqual(receiver.recv(64), b"header-0payload-0")
     self.assertEqual(receiver.recv(64), b"header-1payload-1")
+
+  def test_partial_sendmmsg_error_preserves_submitted_count(self):
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from openpilot import jetlink_native_authority as authority
+
+    def batch(_fd, headers, remaining, _flags):
+      if remaining == 2:
+        headers[0].msg_len = 3
+        return 1
+      ctypes.set_errno(errno.EINVAL)
+      return -1
+
+    native = Mock(side_effect=batch)
+    with patch.object(authority.ctypes, "CDLL", return_value=SimpleNamespace(sendmmsg=native)):
+      with self.assertRaises(OSError) as caught:
+        authority.udp_sendmmsg(SimpleNamespace(fileno=lambda: 42), ((b"abc",), (b"def",)))
+    self.assertEqual(caught.exception.errno, errno.EINVAL)
+    self.assertEqual(caught.exception.submitted, 1)
+    self.assertEqual(caught.exception.calls, 2)
+
+  def test_partial_batch_does_not_retry_or_send_unproved_tcp(self):
+    from unittest.mock import Mock
+    from jetlink import protocol as P
+    from jetlink.transport.base import LinkError
+    from openpilot import jetlink_native_authority as authority
+
+    tcp = Mock()
+    udp = Mock()
+    tcp.getsockname.return_value = ("10.169.232.1", 40000)
+    tcp.getpeername.return_value = ("10.169.232.180", 5599)
+    error = OSError(errno.EINVAL, "partial batch")
+    error.submitted, error.calls = 1, 2
+    with (patch.object(socket, "create_connection", return_value=tcp),
+          patch.object(authority, "quarantine_udp") as quarantine,
+          patch.object(authority, "udp_quarantined", return_value=False),
+          patch.object(authority, "udp_sendmmsg", side_effect=error)):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      transport._udp = (udp, 123)
+      with self.assertRaises(LinkError):
+        transport.send_datagrams(P.Msg.INFER_REQ, 7, (b"image",))
+      udp.sendmsg.assert_not_called()
+      tcp.sendmsg.assert_not_called()
+      quarantine.assert_called_once()
+      self.assertEqual(transport.last_send["sent"], 1)
+      self.assertEqual(transport.last_send["calls"], 2)
+
+  def test_quarantined_ahead_error_vetoes_later_main_frame_and_renegotiation(self):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from jetlink import protocol as P
+    from jetlink.transport.base import LinkError
+    from openpilot import jetlink_native_authority as authority
+
+    tcp = Mock()
+    udp = Mock()
+    tcp.getpeername.return_value = ("10.169.232.180", 5599)
+    udp.sendmsg.side_effect = OSError(errno.EIO, "ahead socket failure")
+    with (patch.object(socket, "create_connection", return_value=tcp),
+          patch.object(authority, "_udp_quarantine_reason", None),
+          patch.object(authority, "_udp_quarantine_at", 0.0),
+          patch.object(authority, "schedule_transport_diagnostics"),
+          patch.dict(sys.modules, {"openpilot.common.swaglog": SimpleNamespace(cloudlog=Mock())})):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      transport._udp = (udp, 1234)
+      with self.assertRaises(LinkError):
+        transport.send_datagrams(P.Msg.INFER_REQ, 1, (b"ahead",), wait=False)
+      self.assertTrue(authority.udp_quarantined())
+      with patch.object(authority, "udp_sendmmsg") as batch:
+        self.assertFalse(transport.send_datagrams(P.Msg.INFER_REQ, 2, (b"ahead",), wait=False))
+        with self.assertRaisesRegex(LinkError, "proved TCP fallback required"):
+          transport.send(P.Msg.INFER_REQ, 3, (b"main",))
+        batch.assert_not_called()
+      tcp.sendmsg.assert_not_called()
+      with patch.object(socket, "socket") as new_socket:
+        self.assertFalse(transport.use_datagrams(6000, 99))
+        new_socket.assert_not_called()
+
+  def test_tcp_inference_iterable_is_consumed_only_once(self):
+    from unittest.mock import Mock
+    from jetlink import protocol as P
+    from openpilot import jetlink_native_authority as authority
+
+    tcp = Mock()
+    writes = []
+    def sendmsg(parts):
+      data = b"".join(bytes(part) for part in parts)
+      writes.append(data)
+      return len(data)
+    tcp.sendmsg.side_effect = sendmsg
+    with patch.object(socket, "create_connection", return_value=tcp):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      transport.send(P.Msg.INFER_REQ, 3, iter((b"image", b"packed")))
+    self.assertEqual(len(writes), 1)
+    self.assertTrue(writes[0].endswith(b"imagepacked"))
 
   def test_cdc_ncm_warning_is_detected_before_usb0_unregisters(self):
     from openpilot.jetlink_native_authority import _cdc_ncm_failure_reason
@@ -207,6 +303,50 @@ class JetlinkUsbTransportReliability(unittest.TestCase):
     self.assertEqual(tcp_transport.last_send["mode"], "tcp")
     self.assertEqual(tcp_transport.send_totals["tcp_frames"], 1)
     self.assertEqual(len(tcp.writes), 1)
+
+  def test_zero_progress_einval_retries_exactly_once(self):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from jetlink import protocol as P
+    from openpilot import jetlink_native_authority as authority
+
+    tcp, udp = Mock(), Mock()
+    udp.sendmsg.side_effect = lambda parts, *_args: sum(memoryview(p).nbytes for p in parts)
+    with (patch.object(socket, "create_connection", return_value=tcp),
+          patch.object(authority, "udp_quarantined", return_value=False),
+          patch.object(authority, "quarantine_udp") as quarantine,
+          patch.object(authority, "udp_sendmmsg", side_effect=authority.DatagramBatchError(errno.EINVAL, "zero progress", 0, 1)),
+          patch.dict(sys.modules, {"openpilot.common.swaglog": SimpleNamespace(cloudlog=Mock())})):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      transport._udp = (udp, 123)
+      self.assertTrue(transport.send_datagrams(P.Msg.INFER_REQ, 7, (b"image",)))
+      self.assertEqual(udp.sendmsg.call_count, transport.last_send["datagrams"])
+      self.assertEqual(transport.last_send["sent"], transport.last_send["datagrams"])
+      self.assertEqual(transport.send_totals["einval_retries"], 1)
+      quarantine.assert_not_called()
+      tcp.sendmsg.assert_not_called()
+
+  def test_monitor_spawn_race_cleans_up_retired_child(self):
+    from types import SimpleNamespace
+    from unittest.mock import Mock, MagicMock
+    from openpilot import jetlink_native_authority as authority
+
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.stdout = MagicMock()
+    proc.stdout.__iter__.side_effect = AssertionError("retired watcher entered blocking read")
+    with (patch.object(socket, "create_connection", return_value=Mock()),
+          patch.dict(sys.modules, {"openpilot.common.swaglog": SimpleNamespace(cloudlog=Mock())})):
+      transport = authority._pixel_transport("10.169.232.180", 5599)
+      def spawn(*_args, **_kwargs):
+        transport._stop_cdc_ncm_monitor()
+        return proc
+      with patch.object(authority.subprocess, "Popen", side_effect=spawn):
+        transport._monitor_cdc_ncm()
+      proc.stdout.__iter__.assert_not_called()
+      proc.terminate.assert_called_once()
+      proc.wait.assert_called_once()
+      self.assertIsNone(transport._ncm_monitor_proc)
 
   def test_actual_link_error_is_logged_not_only_last_send_metadata(self):
     live = (ROOT / "jetlink/openpilot/model_state.py").read_text()
