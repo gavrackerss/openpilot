@@ -1,0 +1,194 @@
+// Dual-copy UBSan behavioral tests for integration/v1/hybrid-live-firmware.patch.
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "opendbc/safety/tests/libsafety/safety.c"
+
+static uint8_t sum_ck(const uint8_t *d, unsigned len, uint32_t seed) {
+  uint32_t s = seed;
+  for (unsigned i = 0U; i < (len - 1U); ++i) {
+    s += d[i];
+  }
+  return (uint8_t)(s & 0xFFU);
+}
+
+static CANPacket_t make_das_control(unsigned addr, uint8_t bus, uint8_t acc_state,
+                                    uint8_t counter, uint8_t aeb_event,
+                                    uint16_t raw_min, uint16_t raw_max,
+                                    uint16_t raw_jmin, uint16_t raw_jmax) {
+  CANPacket_t p = {.addr = addr, .bus = bus, .data_len_code = 8};
+  p.data[1] = (uint8_t)((acc_state & 0x0FU) << 4);
+  p.data[2] = (uint8_t)((aeb_event & 0x03U) | ((raw_jmin & 0x3FU) << 2));
+  p.data[3] = (uint8_t)(((raw_jmin >> 6) & 0x07U) | ((raw_jmax & 0x1FU) << 3));
+  p.data[4] = (uint8_t)(((raw_jmax >> 5) & 0x07U) | ((raw_min & 0x1FU) << 3));
+  p.data[5] = (uint8_t)(((raw_min >> 5) & 0x0FU) | ((raw_max & 0x0FU) << 4));
+  p.data[6] = (uint8_t)(((raw_max >> 4) & 0x1FU) | ((counter & 0x07U) << 5));
+  p.data[7] = sum_ck(p.data, 8U, 0xBBU);  // 0x2B9 seed shared by 0x2BF
+  return p;
+}
+
+static CANPacket_t make_steer(uint8_t bus, int angle_tenth_deg, uint8_t ctrl_type, uint8_t counter) {
+  unsigned raw = (unsigned)(16384 + angle_tenth_deg);
+  CANPacket_t p = {.addr = 0x488U, .bus = bus, .data_len_code = 4};
+  p.data[0] = (uint8_t)((raw >> 8) & 0xFFU);
+  p.data[1] = (uint8_t)(raw & 0xFFU);
+  p.data[2] = (uint8_t)(((ctrl_type & 0x03U) << 6) | (counter & 0x0FU));
+  p.data[3] = sum_ck(p.data, 4U, 0x8CU);  // 0x488 seed
+  return p;
+}
+
+static void check_sync(void) {
+  assert(safety_states_equal() && !safety_redundancy_fault);
+}
+
+static void test_non_hybrid_native_dispatch(void) {
+  // param=17 (main HW2, LONG_CONTROL, no OP_STALK_ENABLE)
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 17U) == 0);
+  assert(!safety_setup.tesla_hybrid_extension_active);
+  CANPacket_t st = make_steer(2U, 0, 0U, 1U);
+  assert(safety_fwd_hook_pkt(2, &st) == -1);
+  check_sync();
+
+  // param=21 (external HW2, LONG_CONTROL, no OP_STALK_ENABLE)
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 21U) == 0);
+  assert(!safety_setup.tesla_hybrid_extension_active);
+  CANPacket_t das = make_das_control(0x2BFU, 2U, 0U, 2U, 0U, 375U, 375U, 511U, 0U);
+  assert(safety_fwd_hook_pkt(2, &das) == -1);
+  CANPacket_t aeb = make_das_control(0x2BFU, 2U, 4U, 3U, 1U, 288U, 375U, 511U, 0U);
+  assert(safety_rx_hook(&aeb));
+  assert(safety_fwd_hook_pkt(2, &aeb) == 0);
+  check_sync();
+  puts("Non-hybrid native XNOR dispatch passed");
+}
+
+static void test_hybrid_standby_and_v229_both_pandas(void) {
+  for (int external = 0; external <= 1; ++external) {
+    const uint16_t param = external ? (1U | 4U | 16U | 64U | 128U) : (1U | 16U | 64U | 128U);
+    const unsigned das_addr = external ? 0x2BFU : 0x2B9U;
+    assert(set_safety_hooks(SAFETY_TESLA_LEGACY, param) == 0);
+    assert(safety_setup.tesla_hybrid_extension_active);
+    timer_cnt = 1000000U;
+
+    // 0x659 internal carrier: Hybrid (bit6=0x40) + V229 (bit3=0x08)
+    CANPacket_t c659 = {.addr = 0x659U, .bus = 0U, .data_len_code = 8, .data = {[5] = 0x48U}};
+    assert(!safety_tx_hook(&c659));  // consumed internally, never transmitted
+    assert(safety.tl.op_hybrid_native_ap && safety.tl.v229_request);
+    assert(safety_fwd_hook_pkt(0, &c659) == -1);
+    assert(safety_fwd_hook_pkt(2, &c659) == -1);
+    check_sync();
+
+    // Standby forwarding with no OP template: genuine native 0x2B9/0x2BF MUST pass untouched
+    // (prevents Tesla HUD AEB-unavailable error in Park/standby).
+    CANPacket_t native_das = make_das_control(das_addr, 2U, 0U, 5U, 0U, 375U, 375U, 511U, 0U);
+    CANPacket_t fwd_copy = native_das;
+    assert(safety_fwd_hook_pkt(2, &fwd_copy) == 0);
+    assert(memcmp(fwd_copy.data, native_das.data, 8U) == 0);
+    check_sync();
+
+    // Disengaged V229 priming template (ACC_ON=4, accel -1.4..+1.8 => raw 340..420, jerk 492..9)
+    timer_cnt += 20000U;
+    CANPacket_t prime = make_das_control(das_addr, 0U, 4U, 0U, 0U, 340U, 420U, 492U, 9U);
+    assert(!safety_tx_hook(&prime));  // template captured, never direct TX
+    assert(safety.tl.v229_tmpl_valid && !safety.tl.v229_tmpl_needs_long);
+    timer_cnt += 10000U;
+    CANPacket_t carrier = make_das_control(das_addr, 2U, 0U, 6U, 0U, 375U, 375U, 511U, 0U);
+    assert(safety_fwd_hook_pkt(2, &carrier) == 0);
+    assert((carrier.data[1] >> 4) == 4U);          // priming ACC_ON applied
+    assert((carrier.data[6] >> 5) == 6U);          // native AP counter preserved
+    assert(carrier.data[7] == sum_ck(carrier.data, 8U, 0xBBU));
+    check_sync();
+
+    // Active acceleration template while controls_allowed=true
+    SAFETY_SET(controls_allowed, true);
+    timer_cnt += 20000U;
+    CANPacket_t accel = make_das_control(das_addr, 0U, 4U, 0U, 0U, 375U, 410U, 492U, 9U);
+    assert(!safety_tx_hook(&accel));
+    timer_cnt += 10000U;
+    CANPacket_t carrier2 = make_das_control(das_addr, 2U, 0U, 7U, 0U, 375U, 375U, 511U, 0U);
+    assert(safety_fwd_hook_pkt(2, &carrier2) == 0);
+    uint32_t out_max = (GET_BYTES_LE(&carrier2, 5, 2) >> 4) & 0x1FFU;
+    assert(out_max == 410U);
+    assert((carrier2.data[6] >> 5) == 7U);
+    assert(carrier2.data[7] == sum_ck(carrier2.data, 8U, 0xBBU));
+    check_sync();
+
+    // Genuine physical AEB (aeb_event == 1) MUST pass byte-for-byte untouched even with
+    // active V229 template and IGNORE_STOCK_AEB flag!
+    timer_cnt += 10000U;
+    CANPacket_t aeb = make_das_control(das_addr, 2U, 4U, 1U, 1U, 288U, 375U, 511U, 0U);
+    CANPacket_t aeb_orig = aeb;
+    assert(safety_fwd_hook_pkt(2, &aeb) == 0);
+    assert(memcmp(aeb.data, aeb_orig.data, 8U) == 0);
+    check_sync();
+
+    // Dual-copy fault injection on payload substitution
+    safety_b.state.tl.v229_tmpl_l ^= 0x10U;
+    CANPacket_t carrier3 = make_das_control(das_addr, 2U, 0U, 2U, 0U, 375U, 375U, 511U, 0U);
+    assert(safety_fwd_hook_pkt(2, &carrier3) == -1);
+    assert(safety_redundancy_fault);
+    safety_redundancy_fault = false;
+  }
+  puts("Hybrid standby forwarding, V229 priming/active substitution, AEB priority and dual-copy fault injection passed");
+}
+
+static void test_hybrid_steering_and_hold(void) {
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 1U | 16U | 64U) == 0);
+  timer_cnt = 500000U;
+  CANPacket_t c659 = {.addr = 0x659U, .bus = 0U, .data_len_code = 8, .data = {[5] = 0x48U}};
+  assert(!safety_tx_hook(&c659));
+  SAFETY_SET(controls_allowed, true);
+  SAFETY_SET(vehicle_speed.min, 10000);
+  SAFETY_SET(vehicle_speed.max, 10000);
+
+  // Excessive step (+5.0 deg > VM limit at 10 m/s) must be rejected by safety
+  CANPacket_t bad_st = make_steer(0U, 50, 1U, 1U);
+  assert(!safety_tx_hook(&bad_st));
+  assert(safety.tl.hud[3].valid == 0U);
+
+  // Zero counter must be rejected by hud_tx_has_valid_counter
+  CANPacket_t zero_cnt = make_steer(0U, 10, 1U, 0U);
+  assert(!safety_tx_hook(&zero_cnt));
+  assert(safety.tl.hud[3].valid == 0U);
+
+  // Send validated OP steering template (+1.0 deg, ctrl_type=1, counter=1)
+  CANPacket_t op_st = make_steer(0U, 10, 1U, 1U);
+  assert(!safety_tx_hook(&op_st));  // captured as Hybrid template
+  assert(safety.tl.hud[3].valid == 1U);
+
+  // Native idle carrier arrives 20 ms later with counter=9 -> substituted with +1.0 deg, counter=9
+  timer_cnt += 20000U;
+  CANPacket_t nat1 = make_steer(2U, 0, 0U, 9U);
+  assert(safety_fwd_hook_pkt(2, &nat1) == 0);
+  assert((nat1.data[2] >> 6) == 1U);
+  assert((nat1.data[2] & 0x0FU) == 9U);
+  assert(nat1.data[3] == sum_ck(nat1.data, 4U, 0x8CU));
+  check_sync();
+
+  // Another native carrier 40 ms after capture (within 60 ms hold) -> still substituted, counter=10
+  timer_cnt += 20000U;
+  CANPacket_t nat2 = make_steer(2U, 0, 0U, 10U);
+  assert(safety_fwd_hook_pkt(2, &nat2) == 0);
+  assert((nat2.data[2] >> 6) == 1U);
+  assert((nat2.data[2] & 0x0FU) == 10U);
+  check_sync();
+
+  // Native carrier 65 ms after capture (past 60 ms hold) -> fails open to native idle (type=0)
+  timer_cnt += 25000U;
+  CANPacket_t nat3 = make_steer(2U, 0, 0U, 11U);
+  CANPacket_t nat3_orig = nat3;
+  assert(safety_fwd_hook_pkt(2, &nat3) == 0);
+  assert(memcmp(nat3.data, nat3_orig.data, 4U) == 0);
+  check_sync();
+
+  // safety_tick verifies full byte-wise SafetyCopy equality
+  safety_tick();
+  check_sync();
+  puts("Hybrid steering substitution, 60 ms hold, fail-open expiry and safety_tick sync passed");
+}
+
+int main(void) {
+  test_non_hybrid_native_dispatch();
+  test_hybrid_standby_and_v229_both_pandas();
+  test_hybrid_steering_and_hold();
+  return 0;
+}

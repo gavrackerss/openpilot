@@ -69,9 +69,16 @@ else
   exit 1
 fi
 
-# Verify safety and Panda firmware remain unmodified
-git -C "$TARGET/opendbc_repo" diff --exit-code -- opendbc/safety
-git -C "$TARGET/panda" diff --exit-code
+echo "==> Applying live dual-copy Hybrid Panda firmware overlay (0.11.2 port)"
+if git -C "$TARGET" apply --check integration/v1/hybrid-live-firmware.patch 2>/dev/null; then
+  git -C "$TARGET" apply integration/v1/hybrid-live-firmware.patch
+  rm -f "$TARGET/panda/board/obj/panda_f4.bin.signed" "$TARGET/panda/board/obj/panda_h7.bin.signed"
+elif git -C "$TARGET" apply --reverse --check integration/v1/hybrid-live-firmware.patch 2>/dev/null; then
+  echo "hybrid-live-firmware.patch already applied"
+else
+  echo "ERROR: hybrid-live-firmware.patch failed to apply cleanly!" >&2
+  exit 1
+fi
 
 for name in msgq opendbc rednose teleoprtc tinygrad; do
   ln -sfn "${name}_repo/${name}" "$TARGET/${name}"
@@ -84,7 +91,7 @@ cat <<EOF
 Ready for parked testing at: $TARGET
 - Commit: $(git -C "$TARGET" rev-parse --short HEAD) ($BRANCH)
 - AGNOS target: $(bash -c "unset AGNOS_VERSION; source '$TARGET/launch_env.sh'; echo \"\$AGNOS_VERSION\"")
-- Hybrid firmware patch: NOT applied (pinned XNOR opendbc/safety and panda remain intact; pandad will flash pinned XNOR 1.0 firmware)
+- Hybrid firmware: APPLIED (integration/v1/hybrid-live-firmware.patch — 0.11.2 port onto 1.0 dual-copy MPU safety; scons will rebuild and pandad will flash F4/H7 on boot)
 - Jetlink: leave off/local during initial parked testing
 - LFS: 244 runtime objects materialized (big_driving_tinygrad.pkl excluded)
 

@@ -123,6 +123,21 @@ jobs:
           cc -Iopendbc_repo -std=gnu11 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/safety_replay.c -lm -o "$RUNNER_TEMP/safety_replay"
           "$RUNNER_TEMP/safety_replay"
           scons --minimal -j3 panda/board/obj/panda_f4.bin.signed panda/board/obj/panda_h7.bin.signed
+      - name: Verify live dual-copy Hybrid firmware port on F4 and H7
+        if: always()
+        run: |
+          set -eu
+          export PATH="$PWD/.venv/bin:$PATH"
+          live="$RUNNER_TEMP/live-hybrid"
+          mkdir -p "$live/panda" "$live/opendbc_repo"
+          git -C panda archive a797998a582bf61aecfd551851039944c87f0973 | tar -xf - -C "$live/panda"
+          git -C opendbc_repo archive 6f035f1c761ce31e6c2730835de4e755d8e6527f | tar -xf - -C "$live/opendbc_repo"
+          git -C "$live" apply --check "$PWD/integration/v1/hybrid-live-firmware.patch"
+          git -C "$live" apply "$PWD/integration/v1/hybrid-live-firmware.patch"
+          cc -I"$live/opendbc_repo" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/live_hybrid_checks.c -lm -o "$RUNNER_TEMP/live_hybrid_checks"
+          "$RUNNER_TEMP/live_hybrid_checks"
+          ln -sfn "$live/opendbc_repo/opendbc" "$live/opendbc"
+          PYTHONPATH="$live" scons -C "$live/panda" -j3 board/obj/panda_f4.bin.signed board/obj/panda_h7.bin.signed
       - name: Sound, selector and UI imports
         if: always()
         run: |
