@@ -9,7 +9,7 @@ import asyncio
 import os
 import time
 
-import aiohttp
+import requests
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
@@ -63,14 +63,16 @@ class ModelManagerSP:
     """Downloads a file with progress tracking"""
     self._download_start_times[model.fileName] = time.monotonic()
 
-    async with aiohttp.ClientSession() as session:
-      async with session.get(url) as response:
+    with requests.Session() as session:
+      with session.get(url, stream=True, timeout=(30, 120)) as response:
         response.raise_for_status()
         total_size = int(response.headers.get("content-length", 0))
         bytes_downloaded = 0
 
         with open(path, 'wb') as f:  # noqa: ASYNC230
-          async for chunk in response.content.iter_chunked(self._chunk_size):  # type: bytes
+          for chunk in response.iter_content(chunk_size=self._chunk_size):
+            if not chunk:
+              continue
             f.write(chunk)
             bytes_downloaded += len(chunk)
 
@@ -101,17 +103,17 @@ class ModelManagerSP:
     if chunks:
       num_chunks = len(chunks)
     else:
-      async with aiohttp.ClientSession() as session:
-        async with session.get(get_manifest_path(base_url)) as resp:
-          if resp.status == 404:
+      with requests.Session() as session:
+        with session.get(get_manifest_path(base_url), timeout=(30, 60)) as resp:
+          if resp.status_code == 404:
             raise FileNotFoundError("No chunk manifest available")
           resp.raise_for_status()
-          num_chunks = int((await resp.read()).strip())
+          num_chunks = int(resp.content.strip())
     if not 0 < num_chunks < 10000:
       raise ValueError("Invalid model chunk count")
     self._download_start_times[artifact.fileName] = time.monotonic()
     try:
-      async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_read=120)) as session:
+      with requests.Session() as session:
         for i in range(num_chunks):
           chunk_url = get_chunk_name(base_url, i, num_chunks)
           chunk_path = get_chunk_name(base_path, i, num_chunks)
@@ -122,10 +124,12 @@ class ModelManagerSP:
           digest = hashlib.sha256()
           downloaded = 0
           try:
-            async with session.get(chunk_url) as response:
+            with session.get(chunk_url, stream=True, timeout=(30, 120)) as response:
               response.raise_for_status()
               with open(temp_path, 'wb') as stream:  # noqa: ASYNC230
-                async for block in response.content.iter_chunked(self._chunk_size):
+                for block in response.iter_content(chunk_size=self._chunk_size):
+                  if not block:
+                    continue
                   if self.params.get("ModelManager_DownloadIndex") is None:
                     raise RuntimeError("Model download cancelled")
                   stream.write(block)
@@ -182,7 +186,7 @@ class ModelManagerSP:
       else:
         try:
           await self._download_chunked(url, full_path, artifact)
-        except (FileNotFoundError, aiohttp.ClientResponseError):
+        except (FileNotFoundError, requests.HTTPError):
           await self._download_file(url, full_path, artifact)
 
       if not await verify_file(full_path, expected_hash):

@@ -11,7 +11,7 @@ function ensure_lfs {
     "$DIR/openpilot/common/hardware/comma/updater" \
     "$DIR/openpilot/selfdrive/modeld/models/driving_supercombo.onnx" \
     "$DIR/openpilot/selfdrive/modeld/models/dmonitoring_model.onnx"; do
-    if [ -f "$f" ] && [ "$(head -c 42 "$f" 2>/dev/null)" = "$ptr_magic" ]; then
+    if [ -f "$f" ] && head -c 42 "$f" 2>/dev/null | grep -Fqx "$ptr_magic"; then
       needed=1
       break
     fi
