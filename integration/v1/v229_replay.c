@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
   size_t n;
   unsigned event = 0U;
   bool pending=false;
+  uint32_t pending_send=0U;
   while ((n=fread(raw,1,sizeof(raw),stdin)) != 0U) {
     assert(n==sizeof(raw) && raw[7]<=8U && (raw[6]&0x7FU)<=2U);
     timer_cnt=tesla_legacy_get_u32_le(raw);
@@ -37,6 +38,9 @@ int main(int argc, char **argv) {
           if (!tesla_legacy_v229_request) tesla_legacy_v229_tmpl_valid=false;
         } else if (p.addr==das) {
           ++event;
+          // Supersession invalidates the earlier side even if its peer
+          // only reaches a carrier after this update.
+          if (pending) printf("V %u %u\n",pending_send,timer_cnt-pending_send);
           pending=false;
           if (tesla_legacy_v229_selected()) tesla_legacy_v229_capture_das_control(&p);
         }
@@ -57,6 +61,7 @@ int main(int argc, char **argv) {
         if (tesla_legacy_stock_aeb) assert(!current && !prior);
         if (current) {
           assert(hybrid_sum(safety.hybrid_selected,false)==safety.hybrid_selected[7]);
+          pending_send=safety.hybrid_long_us;
           pending=true;
         }
         if (prior) assert(hybrid_sum(copy.data,false)==copy.data[7]);
@@ -68,7 +73,7 @@ int main(int argc, char **argv) {
     }
     if (pending && (!hybrid_long_ready() || (p.bus==2U && p.addr==das &&
         (!hybrid_frame_ok(&p,false) || (p.data[2]&3U)!=0U || (p.data[1]>>4)!=4U)))) {
-      printf("V %u %u\n",safety.hybrid_long_us,timer_cnt-safety.hybrid_long_us);
+      printf("V %u %u\n",pending_send,timer_cnt-pending_send);
       pending=false;
     }
     assert(safety_states_equal() && !safety_redundancy_fault);

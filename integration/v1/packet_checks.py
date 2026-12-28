@@ -91,3 +91,37 @@ with tempfile.TemporaryDirectory() as tmp:
                   "-x", "c", "-", "-lm", "-o", exe], input=replay + "}\n", text=True, check=True)
   subprocess.run([exe], check=True)
 print("128 capability cases, 32 host carrier combinations, expiry across timer wrap and six malformed headers passed")
+
+# Use the candidate controller and real encoder together, including the odd
+# cycle between template updates. No transport or vehicle objects involved.
+from types import SimpleNamespace as NS
+controller = ast.parse(Path('opendbc_repo/opendbc/car/tesla/carcontroller.py').read_text())
+methods = [n for n in ast.walk(controller) if isinstance(n, ast.FunctionDef)
+           and n.name in ('_v229_compute_owner', '_emit_internal_0x659')]
+assert len(methods) == 2
+env = dict(BTN_MAIN=1, BTN_CANCEL=2, CANBUS=NS(party=0, powertrain=4), LEGACY_CARS={'HW2'},
+           create_fake_das=namespace['create_fake_das_msg'], os=NS(path=NS(exists=lambda _: False)))
+exec(compile(ast.Module(methods, []), 'carcontroller.py', 'exec'), env)
+healthy = dict(canValid=True, canTimeout=False, gasPressed=False, brakePressed=False,
+               regenBraking=False, stockAeb=False, stockLkas=False)
+for key in healthy:
+  for missing in (False, True):
+    for frame in (1, 2):
+      ctx = NS(CP=NS(carFingerprint='HW2'), _v229_stopgo_selected=True, _cached_hybrid_native_ap=True,
+               _cached_autopilot_disabled=False, _cached_pedal_enabled=False, _op659_prev_btn=0,
+               _v213_offhighway_alc_enable=False, _v216_acc_from_zero_enable=False,
+               _v217_autopilot_always_on_enable=False, _v229_owner_last_sent=None)
+      bad = healthy.copy()
+      if missing:
+        del bad[key]
+      else:
+        bad[key] = not bad[key]
+      for tick, signals, expected in [(0, healthy, True), (frame, bad, False), (frame+1, healthy, True)]:
+        ctx.frame = tick
+        cs = NS(out=NS(**signals))
+        request = env['_v229_compute_owner'](ctx, cs)
+        assert request is expected
+        sends = []
+        env['_emit_internal_0x659'](ctx, cs, sends, v229_stopgo_owner=request)
+        assert [(addr, bus, bool(body[5] & 8)) for addr, body, bus in sends] == [(0x659, 0, expected), (0x659, 4, expected)]
+print('28 shared host veto and recovery cases passed on both internal buses')

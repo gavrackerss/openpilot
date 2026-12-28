@@ -271,6 +271,21 @@ static void test_selection(bool steer, bool external) {
     (void)safety_receive_packet(2, &native, &valid);
     assert(safety_states_equal() && safety_redundancy_fault == (scenario == 10));
     assert(safety.hybrid_selected_op == ((scenario == 0) || (steer && (scenario == 3))));
+    if (steer && (scenario == 2)) {
+      // A repeated counter was rejected. Even a clean successor inside the
+      // 60 ms hold must remain native until another validated host update.
+      assert(!safety.hybrid_hold_candidate && !safety.hybrid_steer_sample);
+      timer_cnt += period;
+      native.data[2] = 0U;
+      native.data[3] = hybrid_sum(native.data, true);
+      assert(safety_rx_hook(&native) && !safety.hybrid_selected_op);
+      assert(!safety_tx_hook(&request) && safety.hybrid_hold_candidate);
+      timer_cnt += period;
+      native.data[2] = 1U;
+      native.data[3] = hybrid_sum(native.data, true);
+      assert(safety_rx_hook(&native) && safety.hybrid_selected_op);
+      assert(safety_states_equal() && !safety_redundancy_fault);
+    }
     if (scenario == 10) safety_redundancy_fault = false;  // simulated power cycle after fault injection
     if (scenario == 0) {
       assert(valid && native.data[0] == 0U);

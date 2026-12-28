@@ -1,6 +1,8 @@
 # XNOR 1.0 integration · offline only
 
 Do not install or flash this candidate. The upstream XNOR firmware and its dual safety copies remain in place. The Tesla host patch is for disposable replay workspaces only. It has no matching custom firmware. Native modeld remains the sole runner. Do not reuse 0.11.2 qualification markers.
+See [the parked build instructions](PARKED.md) for a separate bench source installation with vehicle launch disabled.
+
 
 Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and comma 8773a6b3f7a9. Keep xnor-dev at 122dc2ce03c5 as the rollback reference. Each row needs explicit evidence against the integrated candidate.
 

@@ -32,7 +32,7 @@ print("512 handover boundaries and 64 lane change routes passed")
 for selected, hybrid, disabled, acc, stock in product([False, True], repeat=5):
   ctx = NS(_v229_stopgo_selected=selected, _cached_hybrid_native_ap=hybrid,
            _cached_autopilot_disabled=disabled, _cached_enable_acc=acc)
-  owns = controller._v229_compute_owner(ctx, NS(out=NS(stockLkas=stock)))
+  owns = controller._v229_compute_owner(ctx, NS(out=NS(stockLkas=stock, canValid=True, canTimeout=False, gasPressed=False, brakePressed=False, regenBraking=False, stockAeb=False)))
   assert owns == (selected and (acc if disabled else hybrid and not stock))
   if selected and hybrid and not disabled:
     assert cc._v226_powertrain_tx_allowed(True, True, owns) == (not stock)

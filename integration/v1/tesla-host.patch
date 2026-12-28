@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2009 @@
+@@ -1,81 +1,2014 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -1311,8 +1311,13 @@
 +    if not (hybrid or ap_disabled_acc):
 +      return False
 +    cs_out = getattr(CS, "out", None)
++    # Drop both V229 requests on the same host cycle, even on the odd
++    # cycle where no templates are due. Never infer permission from one bus.
++    if hybrid and (not getattr(cs_out, "canValid", False) or getattr(cs_out, "canTimeout", True)
++                   or any(getattr(cs_out, key, True) for key in ("gasPressed", "brakePressed", "regenBraking", "stockAeb"))):
++      return False
 +    # Unity parity: genuine native Autosteer owns TACC. Hand DAS_control back to the AP.
-+    if hybrid and bool(getattr(cs_out, "stockLkas", False)):
++    if hybrid and bool(getattr(cs_out, "stockLkas", True)):
 +      return False
 +    return True
 +

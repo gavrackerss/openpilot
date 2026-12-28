@@ -66,7 +66,7 @@
  
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
-@@ -187,7 +187,160 @@ static bool rx_msg_safety_check(const CANPacket_t *msg,
+@@ -187,7 +187,166 @@ static bool rx_msg_safety_check(const CANPacket_t *msg,
    return valid;
  }
  
@@ -139,6 +139,12 @@
 +  const bool sequenced = safety.hybrid_synced[slot] && (elapsed >= (period / 2U)) &&
 +                         (elapsed <= (period + (period / 2U))) &&
 +                         (count == ((safety.hybrid_counter[slot] + 1U) & (steer ? 15U : 7U)));
++  // A lost or repeated carrier breaks the hold chain. The first good
++  // counter re-establishes timing only, never resurrects a previous host command.
++  if (steer && !sequenced) {
++    safety.hybrid_hold_candidate = false;
++    safety.hybrid_steer_sample = false;
++  }
 +  safety.hybrid_synced[slot] = frame_ok;
 +  safety.hybrid_arrival[slot] = safety_ts;
 +  safety.hybrid_counter[slot] = count;
@@ -227,7 +233,7 @@
    bool valid = rx_msg_safety_check(msg, &safety_setup.current_safety_config, safety_setup.current_hooks);
    bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
    if (valid && whitelisted) {
-@@ -208,6 +361,30 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
+@@ -208,6 +367,30 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
      }
    }
  
@@ -258,7 +264,7 @@
    return valid;
  }
  
-@@ -223,6 +400,11 @@ static bool tx_msg_safety_check(const CANPacket_t *msg, const CanMsg msg_list[],
+@@ -223,6 +406,11 @@ static bool tx_msg_safety_check(const CANPacket_t *msg, const CanMsg msg_list[],
  }
  
  static bool tx_hook_copy(CANPacket_t *msg) {
@@ -270,7 +276,7 @@
    bool whitelisted = tx_msg_safety_check(msg, safety_setup.current_safety_config.tx_msgs, safety_setup.current_safety_config.tx_msgs_len);
    if ((safety_setup.current_safety_mode == SAFETY_ALLOUTPUT) || (safety_setup.current_safety_mode == SAFETY_ELM327)) {
      whitelisted = true;
-@@ -233,6 +415,39 @@ static bool tx_hook_copy(CANPacket_t *msg) {
+@@ -233,6 +421,39 @@ static bool tx_hook_copy(CANPacket_t *msg) {
      safety_allowed = safety_setup.current_hooks->tx(msg);
    }
  
@@ -310,7 +316,7 @@
    return !safety.relay_malfunction && whitelisted && safety_allowed;
  }
  
-@@ -272,6 +487,9 @@ static int fwd_hook_copy(int bus_num, int addr) {
+@@ -272,6 +493,9 @@ static int fwd_hook_copy(int bus_num, int addr) {
  }
  
  static void tick_copy(void) {
@@ -320,7 +326,7 @@
    safety.safety_mode_cnt += 1U;
  
    bool rx_checks_invalid = false;
-@@ -289,6 +507,7 @@ static void tick_copy(void) {
+@@ -289,6 +513,7 @@ static void tick_copy(void) {
    }
  
    safety.safety_rx_checks_invalid = rx_checks_invalid;
@@ -328,7 +334,7 @@
  }
  
  static void heartbeat_check_copy(void) {
-@@ -301,6 +520,7 @@ static void heartbeat_check_copy(void) {
+@@ -301,6 +526,7 @@ static void heartbeat_check_copy(void) {
    } else {
      safety.heartbeat_engaged_mismatches = 0U;
    }
@@ -336,7 +342,7 @@
  }
  
  static void relay_malfunction_set(void) {
-@@ -406,7 +626,17 @@ bool safety_rx_hook(const CANPacket_t *msg) {
+@@ -406,7 +632,17 @@ bool safety_rx_hook(const CANPacket_t *msg) {
    bool valid_b = rx_hook_copy(msg);
    current_copy = &safety_a;
    bool valid = rx_hook_copy(msg);
@@ -355,7 +361,7 @@
    return valid;
  }
  
-@@ -429,6 +659,55 @@ int safety_fwd_hook(int bus_num, int addr) {
+@@ -429,6 +665,55 @@ int safety_fwd_hook(int bus_num, int addr) {
    return destination_bus;
  }
  

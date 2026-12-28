@@ -117,6 +117,17 @@ def check(exe):
   first=fixture(0,32000)
   first=first[:-32]+interrupt+first[-32:]
   assert analyse(exe,[first,fixture(1)])['revoked']==1
+  for early in (0,1):
+    for offset,expected in [(37000,'main_only' if early==0 else 'pt_only'),(41000,'revoked'),(41001,'both_op')]:
+      streams=[fixture(j,32000 if j==early else 40000) for j in (0,1)]
+      for j,stream in enumerate(streams):
+        req=bytearray(stream[48:64])
+        struct.pack_into('<I',req,0,(MASK-50000+offset)&MASK)
+        pos=80 if j==early or offset>=41000 else 64
+        streams[j]=stream[:pos]+req+stream[pos:]
+      result=analyse(exe,streams)
+      # The earlier host request must not count after replacement.
+      assert result[expected]>=1 and result['both_op']==int(offset>=41000)+int(offset>41000),result
   print('Pinned V229 hold, both buses, cadence, stale requests, native takeover, AEB, cancellation and skew passed')
 
 if __name__=='__main__':
