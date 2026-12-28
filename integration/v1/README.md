@@ -4,7 +4,7 @@ Do not install or flash this candidate. The upstream XNOR firmware and its dual 
 See [the parked build instructions](PARKED.md) for a separate bench source installation with vehicle launch disabled.
 
 
-Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and comma 8773a6b3f7a9. Keep xnor-dev at 122dc2ce03c5 as the rollback reference. Each row needs explicit evidence against the integrated candidate.
+Baseline 55f880a634a66d60c8bf0508ea98854833f34b0e combines XNOR 63f31ee31594 and comma 8773a6b3f7a9. The device rollback reference is 4affe3404e54 with opendbc fb31af2176e7. The older 122dc2ce03c5 remains a CI fixture only. Each row needs explicit evidence against the integrated candidate.
 
 ## Current validation scope
 

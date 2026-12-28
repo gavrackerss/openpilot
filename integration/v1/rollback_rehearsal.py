@@ -20,6 +20,12 @@ expected_gitlinks = {
   "teleoprtc_repo": "31db236a9ef820d7051ccd53488153cfbc84d3b9",
   "tinygrad_repo": "8611fe22a7fcc7d1928bbde19ded66277cb12f3e",
 }
+device_baseline = rollback == "4affe3404e54756b73273c7a58545224c98ef0fe"
+if device_baseline:
+  expected_gitlinks["opendbc_repo"] = "fb31af2176e7d71f75b4a3db128c72667d6792c4"
+elif rollback != "122dc2ce03c5d0591d742be07c4ba0c76ec77980":
+  raise ValueError("No rollback manifest for this revision")
+
 tree = subprocess.check_output(["git", "ls-tree", "-rz", "-r", rollback])
 blobs = []
 gitlinks = {}
@@ -42,6 +48,17 @@ with tempfile.TemporaryDirectory() as tmp:
   restored.mkdir()
   subprocess.run(["git", "archive", "--format=tar", f"--output={archive}", rollback], check=True)
   subprocess.run(["tar", "-xf", archive, "-C", restored], check=True)
+  if device_baseline:
+    # The older CI fixture has a different lateral safety implementation.
+    # Restore the two control dependencies to the temporary tree as well.
+    for repo, paths in {"opendbc_repo": ["opendbc/safety/lateral.h", "opendbc/car/tesla/values.py"],
+                        "panda": ["board/drivers/bxcan.h", "board/drivers/fdcan.h"]}.items():
+      pin = expected_gitlinks[repo]
+      subprocess.run(["git", "-C", repo, "archive", "--format=tar", f"--output={archive}", pin], check=True)
+      subprocess.run(["tar", "-xf", archive, "-C", restored/repo], check=True)
+      for path in paths:
+        assert (restored/repo/path).read_bytes() == subprocess.check_output(["git", "-C", repo, "show", f"{pin}:{path}"])
+    print("Restored device opendbc and Panda sources, verified lateral, Tesla values and both CAN drivers")
   missing = [path for path in blobs if not (restored / path).exists() and not (restored / path).is_symlink()]
   assert not missing, f"rollback archive omitted tracked paths: {missing[:10]}"
   assert 'COMMA_VERSION "0.11.2"' in (restored / "openpilot/common/version.h").read_text()

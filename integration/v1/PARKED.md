@@ -24,3 +24,16 @@ The installer builds from HEAD, including the exact pinned dependencies and both
 The earlier e30426c130 C3X Stage 3A partial scan reported 112 segments, 24,428 active longitudinal frames, 2,183 active standstill frames, four release edges and no eligible local turn geometry. Stage 3B passed synthetic compiled MPC scenes on that build. Those are baseline observations only. No new Pixel tests are needed for this bench assembly.
 
 The selector remains an observer. Real handback while native steering is active and independent MCU timing under delayed or dropped requests remain unverified. The normal release register stays in force.
+
+## Device rollback source rehearsal
+
+The historical CI fixture predates the steering limits in the installed 0.11.2 dependency. To check the actual source baseline without moving any branch, run in the build workspace
+
+```sh
+git fetch --depth=1 origin 4affe3404e54756b73273c7a58545224c98ef0fe
+git -C opendbc_repo fetch --depth=1 https://github.com/gavrackerss/opendbc.git fb31af2176e7d71f75b4a3db128c72667d6792c4
+git -C panda fetch --depth=1 https://github.com/gavrackerss/panda.git d2900687ae9d984acd1ec2ef023677907536fe45
+python3 integration/v1/rollback_rehearsal.py 4affe3404e54756b73273c7a58545224c98ef0fe
+```
+
+This validates source restoration, not OS rollback or a firmware recovery.
