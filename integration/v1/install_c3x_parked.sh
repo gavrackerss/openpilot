@@ -82,18 +82,15 @@ bash -n "$TARGET/launch_chffrplus.sh" "$TARGET/launch_openpilot.sh" "$TARGET/lau
 cat <<EOF
 
 Ready for parked testing at: $TARGET
+- Commit: $(git -C "$TARGET" rev-parse --short HEAD) ($BRANCH)
 - AGNOS target: $(bash -c "unset AGNOS_VERSION; source '$TARGET/launch_env.sh'; echo \"\$AGNOS_VERSION\"")
-- Hybrid firmware patch: NOT applied (pinned XNOR opendbc/safety and panda remain intact)
+- Hybrid firmware patch: NOT applied (pinned XNOR opendbc/safety and panda remain intact; pandad will flash pinned XNOR 1.0 firmware)
 - Jetlink: leave off/local during initial parked testing
 - LFS: 244 runtime objects materialized (big_driving_tinygrad.pkl excluded)
 
 To swap on C3X (parked only, with backup for rollback to 0.11.2 / AGNOS 19.6):
-  sudo mv /data/openpilot /data/openpilot-0.11.2-backup
-  sudo mv "$TARGET" /data/openpilot
-  sudo reboot
+  mv /data/openpilot /data/openpilot-0.11.2-backup && mv "$TARGET" /data/openpilot && sudo reboot
 
 To roll back to 0.11.2 (4affe3404e54, AGNOS 19.6):
-  sudo mv /data/openpilot /data/openpilot-xnor-v1.0-failed
-  sudo mv /data/openpilot-0.11.2-backup /data/openpilot
-  sudo reboot
+  mv /data/openpilot /data/openpilot-xnor-v1.0-failed && mv /data/openpilot-0.11.2-backup /data/openpilot && sudo reboot
 EOF

@@ -18,7 +18,7 @@ function ensure_lfs {
   done
   if [ "$needed" -eq 1 ] && [ -f "$DIR/lfs.py" ]; then
     echo "Materializing required LFS assets before launch..."
-    python3 "$DIR/lfs.py" pull --exclude='openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl'
+    (cd "$DIR" && python3 "$DIR/lfs.py" pull --exclude='openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl')
   fi
 }
 
@@ -32,14 +32,15 @@ function agnos_init {
 
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
-    ensure_lfs
+    ensure_lfs || true
     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
     if "$AGNOS_PY" --verify "$MANIFEST"; then
       sudo reboot
     fi
     while true; do
-      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
+      ensure_lfs || true
+      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST" || sleep 5
     done
   fi
 }
