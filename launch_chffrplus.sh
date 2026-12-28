@@ -4,6 +4,24 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 
 source "$DIR/launch_env.sh"
 
+function ensure_lfs {
+  local ptr_magic="version https://git-lfs.github.com/spec/v1"
+  local needed=0
+  for f in \
+    "$DIR/openpilot/common/hardware/comma/updater" \
+    "$DIR/openpilot/selfdrive/modeld/models/driving_supercombo.onnx" \
+    "$DIR/openpilot/selfdrive/modeld/models/dmonitoring_model.onnx"; do
+    if [ -f "$f" ] && [ "$(head -c 42 "$f" 2>/dev/null)" = "$ptr_magic" ]; then
+      needed=1
+      break
+    fi
+  done
+  if [ "$needed" -eq 1 ] && [ -f "$DIR/lfs.py" ]; then
+    echo "Materializing required LFS assets before launch..."
+    python3 "$DIR/lfs.py" pull --exclude='openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl'
+  fi
+}
+
 function agnos_init {
   # TODO: move this to agnos
   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
@@ -14,6 +32,7 @@ function agnos_init {
 
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+    ensure_lfs
     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
     if "$AGNOS_PY" --verify "$MANIFEST"; then
@@ -81,6 +100,9 @@ function launch {
   if [ -f /AGNOS ]; then
     agnos_init
   fi
+
+  # ensure runtime LFS assets (models, updater, UI assets) are materialized
+  ensure_lfs
 
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log

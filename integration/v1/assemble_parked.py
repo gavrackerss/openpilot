@@ -17,14 +17,14 @@ PINS = {'opendbc_repo': '6f035f1c761ce31e6c2730835de4e755d8e6527f',
 def git(repo, *args):
   return subprocess.check_output(['git', '-C', repo, *args], text=True).strip()
 
-def export(repo, ref, dest, *paths):
+def export(repo, ref, dest, *paths, env=None):
   # Stream only committed files, never local parameters, build products or Git credentials.
-  with subprocess.Popen(['git', '-C', repo, 'archive', ref, *paths], stdout=subprocess.PIPE) as proc:
+  with subprocess.Popen(['git', '-C', repo, 'archive', ref, *paths], stdout=subprocess.PIPE, env=env) as proc:
     subprocess.run(['tar', '-xf', '-', '-C', dest], stdin=proc.stdout, check=True)
     if proc.wait():
       raise RuntimeError(f'could not export {ref}')
 
-def build(out):
+def build(out, exclude_big_model=False):
   if not __debug__ or out.exists() or out.is_symlink() or ROOT in out.parents or Path('/data/openpilot') in (out, *out.parents):
     raise ValueError('Use an absent, separate directory outside the checkout with assertions on')
   ref = git(ROOT, 'rev-parse', 'HEAD')
@@ -34,7 +34,11 @@ def build(out):
   with tempfile.TemporaryDirectory(dir=out.parent) as work:
     tree = Path(work)/'candidate'
     tree.mkdir()
-    export(ROOT, ref, tree)
+    export_env = None
+    if exclude_big_model:
+      export_env = dict(os.environ, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='lfs.fetchexclude',
+                        GIT_CONFIG_VALUE_0='openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl')
+    export(ROOT, ref, tree, env=export_env)
     for module, sha in pins.items():
       sub = ROOT/module
       if git(sub, 'rev-parse', 'HEAD') != sha:
@@ -101,4 +105,7 @@ def build(out):
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('destination', type=Path)
-  build(parser.parse_args().destination.absolute().resolve())
+  parser.add_argument('--exclude-big-model', action='store_true',
+                      help='Leave openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl as an LFS pointer (matches C3X without Chestnut)')
+  args = parser.parse_args()
+  build(args.destination.absolute().resolve(), exclude_big_model=args.exclude_big_model)
