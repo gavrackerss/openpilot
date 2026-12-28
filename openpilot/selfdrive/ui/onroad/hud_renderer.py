@@ -77,7 +77,7 @@ class HudRenderer(Widget):
 
     car_state = sm['carState']
 
-    live_cp = sm["carParams"] if sm.recv_frame["carParams"] >= ui_state.started_frame else None
+    live_cp = sm["carParams"] if ui_state.received_since_started("carParams") else None
     is_tesla = bool(
       (ui_state.CP is not None and getattr(ui_state.CP, "brand", "") == "tesla")
       or (live_cp is not None and getattr(live_cp, "brand", "") == "tesla")

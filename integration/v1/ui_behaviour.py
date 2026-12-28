@@ -81,7 +81,7 @@ class Messages(dict):
 car = NS(vCruiseCluster=105., vEgo=10., vEgoCluster=75., cruiseState=NS(speedCluster=0.))
 cp = NS(brand="tesla")
 msgs = Messages(carParams=cp, carState=car, selfdriveState=NS(enabled=False, personality='standard'))
-view = NS(sm=msgs, received_since_started=lambda name: True, started_frame=0, CP=cp)
+view = NS(sm=msgs, received_since_started=lambda name: True, CP=cp)
 for module in (standard, mici):
   hud = NS(_personality='', _engaged=False, set_speed=module.SET_SPEED_NA, v_ego_cluster_seen=False)
   with patch.object(module, 'ui_state',view):
