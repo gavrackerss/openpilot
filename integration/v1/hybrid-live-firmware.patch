@@ -2578,7 +2578,7 @@ index 10be8b1..2bd2a81 100644
      }
  
 diff --git a/opendbc_repo/opendbc/car/lateral.py b/opendbc_repo/opendbc/car/lateral.py
-index 5d2b1af..06163cf 100644
+index 5d2b1af..cabde08 100644
 --- a/opendbc_repo/opendbc/car/lateral.py
 +++ b/opendbc_repo/opendbc/car/lateral.py
 @@ -9,13 +9,15 @@ FRICTION_THRESHOLD = 0.2
@@ -2600,6 +2600,18 @@ index 5d2b1af..06163cf 100644
  
  
  # TODO: deprecate in favor of vehicle-model-based limiting
+@@ -155,8 +157,9 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
+   # *** max lateral jerk limit ***
+   max_angle_delta = get_max_angle_delta_vm(v_ego_raw, VM, limits)
+ 
+-  # prevent fault/low speed comfort
+-  max_angle_delta = min(max_angle_delta, limits.ANGLE_LIMITS.MAX_ANGLE_RATE)
++  # prevent fault/low speed comfort (use LEGACY_ANGLE_LIMITS 7 deg/frame when defined)
++  angle_limits = getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)
++  max_angle_delta = min(max_angle_delta, angle_limits.MAX_ANGLE_RATE)
+   new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+ 
+   # *** max lateral accel limit ***
 diff --git a/opendbc_repo/opendbc/safety/lateral.h b/opendbc_repo/opendbc/safety/lateral.h
 index fcb8f70..483bf31 100644
 --- a/opendbc_repo/opendbc/safety/lateral.h

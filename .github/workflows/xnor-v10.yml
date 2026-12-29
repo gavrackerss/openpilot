@@ -143,10 +143,11 @@ jobs:
           lat_py = (live / "opendbc_repo/opendbc/car/lateral.py").read_text()
           assert "LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 0.5" in lat_py
           assert "MAX_LATERAL_JERK = ISO_LATERAL_JERK + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)" in lat_py
+          assert 'getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)' in lat_py
           lat_h = (live / "opendbc_repo/opendbc/safety/lateral.h").read_text()
           assert len(re.findall(r"MAX_LATERAL_ACCEL\s*=\s*LATERAL_ACCEL_NO_ROLL\s*\+\s*\(EARTH_G\s*\*\s*AVERAGE_ROAD_ROLL\)", lat_h)) == 2
           assert len(re.findall(r"MAX_LATERAL_JERK\s*=\s*ISO_LATERAL_JERK\s*\+\s*\(EARTH_G\s*\*\s*AVERAGE_ROAD_ROLL\)", lat_h)) == 2
-          print("Verified 3-layer 0.11.2 steering envelope parity (3.5 m/s^2 accel, 5.0 m/s^3 jerk)")
+          print("Verified 3-layer 0.11.2 steering envelope parity (3.5 m/s^2 accel, 5.0 m/s^3 jerk, 7 deg/frame legacy rate)")
           PY
           cc -I"$live/opendbc_repo" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/live_hybrid_checks.c -lm -o "$RUNNER_TEMP/live_hybrid_checks"
           "$RUNNER_TEMP/live_hybrid_checks"
