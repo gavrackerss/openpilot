@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Prepare a parked-test C3X checkout of integration/xnor-v1.0 without modifying xnor-dev.
-# Applies tesla-host.patch ONLY (keeps pinned XNOR opendbc/safety and panda firmware).
-# Never flashes Panda firmware and leaves Jetlink untouched/off.
+# Applies tesla-host.patch and hybrid-live-firmware.patch (0.11.2 dual-copy port) and
+# pins .xnor_local_patches so updated.py / launch_chffrplus.sh never overwrite them on reboot.
+# Leaves Jetlink untouched/off.
 
 REPO_URL="${REPO_URL:-https://github.com/gavrackerss/openpilot.git}"
 BRANCH="${BRANCH:-integration/xnor-v1.0}"
@@ -48,25 +49,26 @@ assert updater.stat().st_mode & 0o111, "updater is not executable"
 print("Verified updater, driving_supercombo.onnx, and dmonitoring_model.onnx")
 PY
 
-echo "==> Preparing Tesla host overlay (keeping pinned XNOR opendbc/safety and panda firmware)"
+echo "==> Preparing Tesla host overlay"
 if ! git -C "$TARGET/opendbc_repo" cat-file -e "${OPENDBC_LEGACY_SHA}^{commit}" 2>/dev/null; then
   git -C "$TARGET/opendbc_repo" fetch --depth=1 "$OPENDBC_LEGACY_URL" "$OPENDBC_LEGACY_SHA"
 fi
-if [ ! -d "$TARGET/opendbc_repo/opendbc/car/tesla/legacy_modules" ]; then
-  git -C "$TARGET/opendbc_repo" archive "$OPENDBC_LEGACY_SHA" opendbc/car/tesla/legacy_modules | tar -xf - -C "$TARGET/opendbc_repo"
-fi
-for name in carcontroller carstate; do
-  if [ ! -f "$TARGET/opendbc_repo/opendbc/car/tesla/${name}_native_v10.py" ]; then
-    cp "$TARGET/opendbc_repo/opendbc/car/tesla/${name}.py" "$TARGET/opendbc_repo/opendbc/car/tesla/${name}_native_v10.py"
-  fi
-done
-if git -C "$TARGET" apply --check integration/v1/tesla-host.patch 2>/dev/null; then
-  git -C "$TARGET" apply integration/v1/tesla-host.patch
-elif git -C "$TARGET" apply --reverse --check integration/v1/tesla-host.patch 2>/dev/null; then
+if git -C "$TARGET" apply --reverse --check integration/v1/tesla-host.patch 2>/dev/null; then
   echo "tesla-host.patch already applied"
 else
-  echo "ERROR: tesla-host.patch failed to apply cleanly!" >&2
-  exit 1
+  rm -rf "$TARGET/opendbc_repo/opendbc/car/tesla/legacy_modules"
+  git -C "$TARGET/opendbc_repo" archive "$OPENDBC_LEGACY_SHA" opendbc/car/tesla/legacy_modules | tar -xf - -C "$TARGET/opendbc_repo"
+  for name in carcontroller carstate; do
+    if [ ! -f "$TARGET/opendbc_repo/opendbc/car/tesla/${name}_native_v10.py" ]; then
+      cp "$TARGET/opendbc_repo/opendbc/car/tesla/${name}.py" "$TARGET/opendbc_repo/opendbc/car/tesla/${name}_native_v10.py"
+    fi
+  done
+  if git -C "$TARGET" apply --check integration/v1/tesla-host.patch 2>/dev/null; then
+    git -C "$TARGET" apply integration/v1/tesla-host.patch
+  else
+    echo "ERROR: tesla-host.patch failed to apply cleanly!" >&2
+    exit 1
+  fi
 fi
 
 echo "==> Applying live dual-copy Hybrid Panda firmware overlay (0.11.2 port)"
@@ -79,6 +81,9 @@ else
   echo "ERROR: hybrid-live-firmware.patch failed to apply cleanly!" >&2
   exit 1
 fi
+
+touch "$TARGET/.xnor_local_patches"
+rm -f "$TARGET/.overlay_init"
 
 for name in msgq opendbc rednose teleoprtc tinygrad; do
   ln -sfn "${name}_repo/${name}" "$TARGET/${name}"

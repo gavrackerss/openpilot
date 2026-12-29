@@ -132,7 +132,7 @@ class HudRenderer(Widget):
     self._manual_speed_limit_bar.render(rl.Rectangle(bar_x, bar_y, bar_width, 132))
 
   def user_interacting(self) -> bool:
-    return self._manual_speed_limit_bar.is_pressed
+    return self._manual_speed_limit_bar._is_tesla() and self._manual_speed_limit_bar.is_pressed
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

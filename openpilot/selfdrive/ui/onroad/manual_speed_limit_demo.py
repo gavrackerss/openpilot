@@ -70,7 +70,8 @@ class SpeedSignDemoRow(ManualSpeedLimitPreview):
     if not self._allowed():
       self._demo.reset()
       return
+    pt = rl.Vector2(mouse_pos.x, mouse_pos.y)
     for (value, _), box in zip(OPTIONS, self._button_rects(), strict=False):
-      if rl.check_collision_point_rec(mouse_pos, box):
+      if rl.check_collision_point_rec(pt, box):
         self._demo.tap(value, time.monotonic(), True)
         break

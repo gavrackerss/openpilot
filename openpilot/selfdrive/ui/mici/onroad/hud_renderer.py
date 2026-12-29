@@ -218,7 +218,7 @@ class HudRenderer(Widget):
     cp = ui_state.CP
     if not (ui_state.started and cp is not None and str(getattr(cp, "brand", "")).lower() == "tesla"):
       return False
-    return rl.check_collision_point_rec(mouse_pos, self._manual_speed_limit_bar.rect)
+    return rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._manual_speed_limit_bar.rect)
 
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
     loading = ui_state.chestnut_state == ChestnutState.LOADING

@@ -13,7 +13,7 @@ import raylib_nb as rl
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
@@ -175,12 +175,13 @@ class ManualSpeedLimitBar(Widget):
       else:
         self._draw_speed_sign(value, box, value == self._value, value == self._pending)
 
-  def _handle_mouse_release(self, mouse_pos):
+  def _handle_mouse_release(self, mouse_pos: MousePos):
     if not self._is_tesla():
       return
 
+    pt = rl.Vector2(mouse_pos.x, mouse_pos.y)
     for (value, label), box in zip(OPTIONS, self._button_rects(), strict=False):
-      if not rl.check_collision_point_rec(mouse_pos, box):
+      if not rl.check_collision_point_rec(pt, box):
         continue
 
       now = time.monotonic()

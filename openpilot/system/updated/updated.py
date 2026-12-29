@@ -420,8 +420,8 @@ def main() -> None:
   os.setpgrp()
   params = Params()
 
-  if params.get_bool("DisableUpdates"):
-    cloudlog.warning("updates are disabled by the DisableUpdates param")
+  if params.get_bool("DisableUpdates") or Path(BASEDIR, ".xnor_local_patches").exists():
+    cloudlog.warning("updates are disabled by DisableUpdates or local integration patches")
     sys.exit(0)
 
   with open(LOCK_FILE, 'w') as ov_lock_fd:
