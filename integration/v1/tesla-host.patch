@@ -4087,7 +4087,7 @@
  from opendbc.car.structs import CarParams, CarState
  from opendbc.car.docs_definitions import CarDocs, CarFootnote, CarHarness, CarParts, Column
  from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
-@@ -165,20 +165,58 @@
+@@ -165,20 +165,59 @@
  }
  
  
@@ -4117,6 +4117,7 @@
 +
  class CarControllerParams:
 +  # Native 0.11.2 Model 3/Y/Raven safety API remains VM-based.
++  # xnor: low-speed cap raised 5 -> 7 deg/frame for tight low-speed turns (EPAS faults at 12).
    ANGLE_LIMITS: AngleSteeringLimitsVM = AngleSteeringLimitsVM(
 -    # EPAS faults above this angle
 -    360,  # deg
@@ -4131,14 +4132,14 @@
 -  JERK_LIMIT_MIN = -4.9  # m/s^3, ACC faults at 5.0
 -  JERK_RAMP_RATE = JERK_LIMIT_MAX * 0.002  # m/s^3 per control step, for smooth gas override
 +    360,
-+    MAX_ANGLE_RATE=5,
++    MAX_ANGLE_RATE=7,
 +  )
 +
 +  # Legacy Model S/X steering parity with the proven 0.11.1 XNOR tree.
 +  # Keep userspace on the same VM lateral-accel/jerk envelope as panda safety.
 +  LEGACY_ANGLE_LIMITS: AngleSteeringLimitsVM = AngleSteeringLimitsVM(
 +    360,
-+    MAX_ANGLE_RATE=5,
++    MAX_ANGLE_RATE=7,
 +  )
 +
 +  CURVE_ASSIST_ANGLE_BP = [0.0, 4.0, 10.0, 18.0]
