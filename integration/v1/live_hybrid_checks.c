@@ -186,9 +186,49 @@ static void test_hybrid_steering_and_hold(void) {
   puts("Hybrid steering substitution, 60 ms hold, fail-open expiry and safety_tick sync passed");
 }
 
+static void test_v0112_steering_envelope(void) {
+  // Verify restored 0.11.2 envelope (3.5 m/s^2 accel + roll, 5.0 m/s^3 jerk + roll)
+  // in non-Hybrid mode at 15 m/s (fudged_speed = 14 m/s):
+  // stock 1.0 caps at ~1.1 deg/frame and ~51.8 deg; 0.11.2 allows ~1.7 deg/frame and ~59.0 deg.
+  assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 1U | 16U) == 0);
+  timer_cnt = 100000U;
+  SAFETY_SET(controls_allowed, true);
+  SAFETY_SET(vehicle_speed.min, 15000);
+  SAFETY_SET(vehicle_speed.max, 15000);
+
+  // +1.4 deg step (exceeds 1.0's 3.59 m/s^3 cap, within 0.11.2's 5.59 m/s^3 cap) -> allowed
+  int angle = 14;
+  CANPacket_t step_ok = make_steer(0U, angle, 1U, 1U);
+  assert(safety_tx_hook(&step_ok));
+  check_sync();
+
+  // Ramp smoothly to +55.0 deg (exceeds 1.0's 3.59 m/s^2 cap, within 0.11.2's 4.09 m/s^2 cap) -> allowed
+  for (uint8_t c = 2U; angle < 550; c = (uint8_t)((c + 1U) & 0x0FU)) {
+    timer_cnt += 20000U;
+    angle = (angle + 14 > 550) ? 550 : (angle + 14);
+    CANPacket_t ramp = make_steer(0U, angle, 1U, c);
+    assert(safety_tx_hook(&ramp));
+  }
+  check_sync();
+
+  // Step past 0.11.2's ~59.0 deg accel cap (+60.5 deg) -> rejected
+  timer_cnt += 20000U;
+  CANPacket_t over_accel = make_steer(0U, 605, 1U, 3U);
+  assert(!safety_tx_hook(&over_accel));
+  check_sync();
+
+  // Excessive jerk step (+2.2 deg from 0 after reset) -> rejected
+  timer_cnt += 20000U;
+  CANPacket_t over_jerk = make_steer(0U, 22, 1U, 4U);
+  assert(!safety_tx_hook(&over_jerk));
+  check_sync();
+  puts("Restored 0.11.2 steering envelope (3.5 m/s^2 accel, 5.0 m/s^3 jerk) passed");
+}
+
 int main(void) {
   test_non_hybrid_native_dispatch();
   test_hybrid_standby_and_v229_both_pandas();
   test_hybrid_steering_and_hold();
+  test_v0112_steering_envelope();
   return 0;
 }

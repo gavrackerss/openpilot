@@ -2577,3 +2577,80 @@ index 10be8b1..2bd2a81 100644
        can_health[can_number].total_fwd_cnt += 1U;
      }
  
+diff --git a/opendbc_repo/opendbc/car/lateral.py b/opendbc_repo/opendbc/car/lateral.py
+index 5d2b1af..06163cf 100644
+--- a/opendbc_repo/opendbc/car/lateral.py
++++ b/opendbc_repo/opendbc/car/lateral.py
+@@ -9,13 +9,15 @@ FRICTION_THRESHOLD = 0.2
+ # - ISO 11270
+ ISO_LATERAL_ACCEL = 3.0  # m/s^2
+ ISO_LATERAL_JERK = 5.0  # m/s^3
++# xnor: restored 0.11.2 lateral accel (no roll), must match drive_helpers.py MAX_LATERAL_ACCEL_NO_ROLL and safety/lateral.h
++LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 0.5  # 3.5 m/s^2
+ 
+ # - Common angle/curvature safety limits
+ # Add extra tolerance for average banked road since safety doesn't have the roll
+ AVERAGE_ROAD_ROLL = 0.06  # ~3.4 degrees, 6% superelevation. higher actual roll lowers lateral acceleration
+-MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^2
+-# Lower than ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK
+-MAX_LATERAL_JERK = 3.0 + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^3
++MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~4.09 m/s^2
++# ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK and drive_helpers.py
++MAX_LATERAL_JERK = ISO_LATERAL_JERK + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~5.59 m/s^3
+ 
+ 
+ # TODO: deprecate in favor of vehicle-model-based limiting
+diff --git a/opendbc_repo/opendbc/safety/lateral.h b/opendbc_repo/opendbc/safety/lateral.h
+index fcb8f70..483bf31 100644
+--- a/opendbc_repo/opendbc/safety/lateral.h
++++ b/opendbc_repo/opendbc/safety/lateral.h
+@@ -7,6 +7,9 @@ static uint32_t safety_ts;
+ 
+ // ISO 11270
+ static const float ISO_LATERAL_ACCEL = 3.0f;  // m/s^2
++static const float ISO_LATERAL_JERK = 5.0f;  // m/s^3
++// xnor: restored 0.11.2 lateral accel (no roll). Must match opendbc/car/lateral.py and drive_helpers.py
++static const float LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 0.5f;  // 3.5 m/s^2
+ 
+ static const float EARTH_G = 9.81f;
+ static const float AVERAGE_ROAD_ROLL = 0.06f;  // ~3.4 degrees, 6% superelevation
+@@ -259,9 +262,9 @@ static bool steer_angle_cmd_checks(int desired_angle, bool steer_control_enabled
+ // Safety checks for curvature-based steering commands
+ static bool steer_curvature_cmd_checks(int desired_curvature, int steer_power, bool steer_control_enabled, const CurvatureSteeringLimits limits) {
+   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
+-  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
+-  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
+-  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
++  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.09 m/s^2
++  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
++  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
+ 
+   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
+   bool violation = false;
+@@ -371,9 +374,9 @@ static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enab
+   // TODO: remove the inaccurate breakpoint angle limiting function above and always use this one
+ 
+   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
+-  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
+-  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
+-  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
++  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.09 m/s^2
++  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
++  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
+ 
+   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
+   const float curvature_factor = get_curvature_factor(fudged_speed, params);
+diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
+index c350cff..a310eab 100644
+--- a/openpilot/selfdrive/controls/lib/drive_helpers.py
++++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
+@@ -10,7 +10,8 @@ MIN_STABLE_DELAY = 0.3
+ 
+ # EU guidelines
+ MAX_LATERAL_JERK = 5.0  # m/s^3
+-MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
++# xnor: restored 0.11.2 limit, must match opendbc car/lateral.py and safety/lateral.h LATERAL_ACCEL_NO_ROLL
++MAX_LATERAL_ACCEL_NO_ROLL = 3.5  # m/s^2
+ 
+ 
+ def should_stop(v_ego: float, a_target: float) -> bool:
