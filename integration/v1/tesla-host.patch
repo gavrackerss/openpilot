@@ -3236,7 +3236,7 @@
    def update_legacy(self, can_parsers) -> structs.CarState:
      cp_party = can_parsers[Bus.party]
      cp_ap_party = can_parsers[Bus.ap_party]
-@@ -147,53 +1161,208 @@ class CarState(CarStateBase):
+@@ -147,53 +1161,206 @@ class CarState(CarStateBase):
  
      # Vehicle speed
      ret.vEgoRaw = cp_chassis.vl["ESP_B"]["ESP_vehicleSpeed"] * CV.KPH_TO_MS
@@ -3380,8 +3380,8 @@
 +    # first detent, so require a timestamp before interpreting the byte.
 +    # Scan all buses so a mirrored/SNA copy never hides a live stalk detent.
 +    positions = (0, 33, 66, 100, 133, 166, 200)
-+    last_follow = getattr(self, "_legacy_last_follow_distance_s", None)
-+    ret.followDistanceS = int(last_follow) if (last_follow is not None and 0 <= int(last_follow) <= 6) else 255
++    ret.followDistanceS = 255
++    self.cruise_distance = 255
 +    stw_candidates = []
 +    for bk in (Bus.party, Bus.chassis, Bus.pt, Bus.ap_party, Bus.ap_pt):
 +      parser = can_parsers.get(bk)
@@ -3434,9 +3434,7 @@
 +      if dtr_i in positions:
 +        self._follow_stw_bus = int(stw_bus) if stw_bus is not None else getattr(self, "_follow_stw_bus", None)
 +        self.cruise_distance = dtr_i
-+        follow_s = positions.index(dtr_i)
-+        self._legacy_last_follow_distance_s = follow_s
-+        ret.followDistanceS = follow_s
++        ret.followDistanceS = positions.index(dtr_i)
 +
 +      raw_ts = int(stw_seed.get("TurnIndLvr_Stat", 0))
 +      self.turnSignalStalkState = self._filter_virtual_turn_stalk(raw_ts)
@@ -3460,7 +3458,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_defines["DI_torque2"]["DI_gear"].get(int(cp_chassis.vl["DI_torque2"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -202,12 +1371,17 @@ class CarState(CarStateBase):
+@@ -202,12 +1369,17 @@ class CarState(CarStateBase):
      ret.doorOpen = any((self.can_defines["GTW_carState"][door].get(int(cp_chassis.vl["GTW_carState"][door]), "OPEN") == "OPEN") for door in DOORS)
  
      # Blinkers
@@ -3484,7 +3482,7 @@
  
      # Seatbelt
      if self.CP.flags & TeslaLegacyParams.NO_SDM1:
-@@ -215,34 +1389,188 @@ class CarState(CarStateBase):
+@@ -215,34 +1387,188 @@ class CarState(CarStateBase):
      else:
        ret.seatbeltUnlatched = cp_chassis.vl["SDM1"]["SDM_bcklDrivStatus"] != 1
  
