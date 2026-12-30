@@ -1,5 +1,5 @@
 diff --git a/opendbc_repo/opendbc/safety/declarations.h b/opendbc_repo/opendbc/safety/declarations.h
-index f77cd5b..f330fb4 100644
+index f77cd5b..35df9f2 100644
 --- a/opendbc_repo/opendbc/safety/declarations.h
 +++ b/opendbc_repo/opendbc/safety/declarations.h
 @@ -229,12 +229,14 @@ typedef safety_config (*safety_hook_init)(uint16_t param);
@@ -17,7 +17,7 @@ index f77cd5b..f330fb4 100644
    get_checksum_t get_checksum;
    compute_checksum_t compute_checksum;
    get_counter_t get_counter;
-@@ -276,6 +278,86 @@ typedef struct {
+@@ -276,6 +278,87 @@ typedef struct {
    struct sample_t meas;          // last 6 steer curvatures
  } CurvatureSteeringState;
  
@@ -99,12 +99,13 @@ index f77cd5b..f330fb4 100644
 +  bool controls_allowed_prev;
 +  bool hide_errors_armed;
 +  bool in_reverse;
++  bool brake_lateral_only;
 +} TeslaLegacyHybridState;
 +
  typedef struct {
    // This can be set by the safety hooks
    bool controls_allowed;
-@@ -342,6 +424,7 @@ typedef struct {
+@@ -342,6 +425,7 @@ typedef struct {
    bool volkswagen_resume_button_prev;
    bool volkswagen_brake_pedal_switch;
    bool volkswagen_brake_pressure_detected;
@@ -112,7 +113,7 @@ index f77cd5b..f330fb4 100644
  } SafetyState;
  
  typedef struct {
-@@ -390,6 +473,7 @@ typedef struct {
+@@ -390,6 +474,7 @@ typedef struct {
    uint32_t tesla_legacy_chassis_bus;
    uint32_t tesla_legacy_di_torque1_msg;
    uint32_t tesla_legacy_das_control_msg;
@@ -120,7 +121,7 @@ index f77cd5b..f330fb4 100644
  
    bool toyota_secoc;
    bool toyota_alt_brake;
-@@ -420,6 +504,7 @@ typedef struct {
+@@ -420,6 +505,7 @@ typedef struct {
  } safety_hook_config;
  
  int safety_fwd_hook(int bus_num, int addr);
@@ -2401,7 +2402,7 @@ index 704abd5..8e4b29a 100644
  
  #endif  // SAFETY_MODES_TESLA_LEGACY_H
 diff --git a/opendbc_repo/opendbc/safety/safety.h b/opendbc_repo/opendbc/safety/safety.h
-index 144fb23..a79b0fd 100644
+index 144fb23..9caa608 100644
 --- a/opendbc_repo/opendbc/safety/safety.h
 +++ b/opendbc_repo/opendbc/safety/safety.h
 @@ -249,6 +249,10 @@ static int get_fwd_bus(int bus_num) {
@@ -2415,7 +2416,46 @@ index 144fb23..a79b0fd 100644
    bool blocked = safety.relay_malfunction || safety_setup.current_safety_config.disable_forwarding;
  
    // Block messages that are being checked for relay malfunctions. Safety modes can opt out of this
-@@ -429,6 +433,66 @@ int safety_fwd_hook(int bus_num, int addr) {
+@@ -317,9 +321,35 @@ static void disengage_on_press(bool pressed, bool *pressed_prev, bool while_held
+ 
+ static void generic_rx_checks(void) {
+   safety.gas_pressed_prev = safety.gas_pressed;
+-  // brake and regen also exit controls while held and moving
+-  disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
+-  disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
++
++  // Tesla HW2 Hybrid: a previously engaged and independently stalk-owned
++  // lateral session may remain active when the physical brake/regen is held.
++  // get_longitudinal_allowed() still prohibits longitudinal actuation during brake/regen.
++  const bool hybrid_lateral_eligible =
++    (safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++    safety_setup.tesla_hybrid_extension_active &&
++    safety.tl.op_hybrid_native_ap && safety.tl.op_stalk_enable &&
++    safety.tl.has_ap_hw && !safety.tl.op_stalk_cancel_edge &&
++    (safety.tl.v221_owner_request_us != 0U) &&
++    (safety_get_ts_elapsed(safety_ts, safety.tl.v221_owner_request_us) <= 150000U) &&
++    safety.controls_allowed && !safety.tl.stock_aeb;
++  safety.tl.brake_lateral_only =
++    hybrid_lateral_eligible && (safety.brake_pressed || safety.regen_braking);
++
++  const bool hybrid_brake_always_check =
++    (safety_setup.current_safety_mode == SAFETY_TESLA_LEGACY) &&
++    safety_setup.tesla_hybrid_extension_active && safety.tl.op_hybrid_native_ap;
++
++  // brake and regen also exit controls while held and moving (unless Hybrid brake-lateral-only holds)
++  if (!safety.tl.brake_lateral_only) {
++    disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev,
++                       safety.vehicle_moving || hybrid_brake_always_check);
++    disengage_on_press(safety.regen_braking, &safety.regen_braking_prev,
++                       safety.vehicle_moving || hybrid_brake_always_check);
++  } else {
++    safety.brake_pressed_prev = safety.brake_pressed;
++    safety.regen_braking_prev = safety.regen_braking;
++  }
+   disengage_on_press(safety.steering_disengage, &safety.steering_disengage_prev, false);
+ }
+ 
+@@ -429,6 +459,66 @@ int safety_fwd_hook(int bus_num, int addr) {
    return destination_bus;
  }
  
@@ -2578,7 +2618,7 @@ index 10be8b1..2bd2a81 100644
      }
  
 diff --git a/opendbc_repo/opendbc/car/lateral.py b/opendbc_repo/opendbc/car/lateral.py
-index 5d2b1af..cabde08 100644
+index 5d2b1af..1312010 100644
 --- a/opendbc_repo/opendbc/car/lateral.py
 +++ b/opendbc_repo/opendbc/car/lateral.py
 @@ -9,13 +9,15 @@ FRICTION_THRESHOLD = 0.2
@@ -2600,15 +2640,17 @@ index 5d2b1af..cabde08 100644
  
  
  # TODO: deprecate in favor of vehicle-model-based limiting
-@@ -155,8 +157,9 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
+@@ -155,8 +157,11 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
    # *** max lateral jerk limit ***
    max_angle_delta = get_max_angle_delta_vm(v_ego_raw, VM, limits)
  
 -  # prevent fault/low speed comfort
 -  max_angle_delta = min(max_angle_delta, limits.ANGLE_LIMITS.MAX_ANGLE_RATE)
-+  # prevent fault/low speed comfort (use LEGACY_ANGLE_LIMITS 7 deg/frame when defined)
++  # prevent fault/low speed comfort: taper crawl-speed rate to avoid standstill/low-speed hunting
++  # while ramping smoothly to full LEGACY_ANGLE_LIMITS (7 deg/frame) for tight urban turns/roundabouts
 +  angle_limits = getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)
-+  max_angle_delta = min(max_angle_delta, angle_limits.MAX_ANGLE_RATE)
++  max_rate = float(np.interp(v_ego_raw, [2.0, 4.0, 6.0], [2.0, 4.5, float(angle_limits.MAX_ANGLE_RATE)]))
++  max_angle_delta = min(max_angle_delta, max_rate)
    new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
  
    # *** max lateral accel limit ***
@@ -2652,8 +2694,55 @@ index fcb8f70..483bf31 100644
  
    const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
    const float curvature_factor = get_curvature_factor(fudged_speed, params);
+diff --git a/openpilot/selfdrive/controls/lib/accel_boost.py b/openpilot/selfdrive/controls/lib/accel_boost.py
+index 4782dc8..47c8e49 100644
+--- a/openpilot/selfdrive/controls/lib/accel_boost.py
++++ b/openpilot/selfdrive/controls/lib/accel_boost.py
+@@ -28,14 +28,39 @@ class AccelBoost:
+     self.bias_filter.x = 0.0
+ 
+   def update(self, sm, output_a_target_e2e, curve_offset):
+-    bias, gain = get_accel_boost(sm['selfdriveState'].personality)
++    personality = sm['selfdriveState'].personality
++    cs = sm['carState']
++    follow_s = int(getattr(cs, 'followDistanceS', 255))
++    tesla_stalk_valid = 0 <= follow_s <= 6
++    if tesla_stalk_valid:
++      if follow_s <= 1:
++        personality = log.LongitudinalPersonality.aggressive
++      elif follow_s <= 4:
++        personality = log.LongitudinalPersonality.standard
++      else:
++        personality = log.LongitudinalPersonality.relaxed
++
++    bias, gain = get_accel_boost(personality)
+     pos = sm['modelV2'].position
+     # m/s the plan's average speed over the next 10 s (distance / time) runs ahead of the current speed
+-    plan_ahead = pos.x[-1] / pos.t[-1] - max(sm['carState'].vEgo, 1.0) if len(pos.x) else PLAN_GATE[0]
++    plan_ahead = pos.x[-1] / pos.t[-1] - max(cs.vEgo, 1.0) if len(pos.x) else PLAN_GATE[0]
+     self.plan_ahead_filter.update(plan_ahead)
+     gate = np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0]) if curve_offset == 0.0 else 0.0  # clear road ahead, none while slowing for a curve
+     self.bias_filter.x = min(self.bias_filter.x, bias * gate)  # drop at once when a slowdown shows up in the plan
+     self.bias_filter.update(bias * gate)  # come back slowly once it clears
+ 
+     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
+-    return output_a_target_e2e + gas_boost + self.bias_filter.x
++    boosted = output_a_target_e2e + gas_boost + self.bias_filter.x
++
++    # xnor: When following a moving lead car with a shorter Tesla stalk gap (1..5 -> 0.7..1.5 s),
++    # let LongitudinalMpc (which reads followDistanceS) own the gap instead of Scarab's fixed-gap e2e output.
++    # Always preserve e2e for stops, slow/close leads, curves, and strong e2e braking (< -1.2 m/s^2).
++    if tesla_stalk_valid and follow_s <= 4 and curve_offset == 0.0 and output_a_target_e2e > -1.2:
++      has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
++      lead = sm['radarState'].leadOne if has_radar else None
++      e2e_stop = bool(sm['modelV2'].action.shouldStop)
++      if (lead is not None and bool(lead.present) and
++          float(lead.vLead) > 3.0 and float(lead.dRel) > 8.0 and not e2e_stop):
++        return max(boosted, 2.0)
++
++    return boosted
 diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
-index c350cff..a310eab 100644
+index c350cff..3761fae 100644
 --- a/openpilot/selfdrive/controls/lib/drive_helpers.py
 +++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
 @@ -10,7 +10,8 @@ MIN_STABLE_DELAY = 0.3
@@ -2666,3 +2755,28 @@ index c350cff..a310eab 100644
  
  
  def should_stop(v_ego: float, a_target: float) -> bool:
+@@ -27,6 +28,11 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
+ def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
+   # This function respects ISO lateral jerk and acceleration limits + a max curvature
+   v_ego = max(v_ego, MIN_SPEED)
++  # xnor: smooth high-frequency vision curvature jitter below ~18 mph (8 m/s) without adding road-speed lag
++  if v_ego < 8.0:
++    low_speed_tau = float(np.interp(v_ego, [1.0, 4.0, 8.0], [0.22, 0.14, 0.0]))
++    if low_speed_tau > 0.0:
++      new_curvature = smooth_value(new_curvature, prev_curvature, low_speed_tau, dt=DT_CTRL)
+   max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
+   new_curvature = np.clip(new_curvature,
+                           prev_curvature - max_curvature_rate * DT_CTRL,
+diff --git a/opendbc_repo/opendbc/safety/longitudinal.h b/opendbc_repo/opendbc/safety/longitudinal.h
+index c812054..addad5f 100644
+--- a/opendbc_repo/opendbc/safety/longitudinal.h
++++ b/opendbc_repo/opendbc/safety/longitudinal.h
+@@ -4,7 +4,7 @@
+ #include "opendbc/safety/declarations.h"
+ 
+ bool get_longitudinal_allowed(void) {
+-  return safety.controls_allowed && !safety.gas_pressed_prev;
++  return safety.controls_allowed && !safety.gas_pressed_prev && !safety.tl.brake_lateral_only;
+ }
+ 
+ // Safety checks for longitudinal actuation

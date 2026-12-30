@@ -225,10 +225,73 @@ static void test_v0112_steering_envelope(void) {
   puts("Restored 0.11.2 steering envelope (3.5 m/s^2 accel, 5.0 m/s^3 jerk) passed");
 }
 
+static void test_hybrid_brake_lateral_only(void) {
+  // Verify holding physical brake while moving in active Hybrid keeps controls_allowed=true
+  // (preventing 2s controlsMismatch in selfdrived) while get_longitudinal_allowed() stays false,
+  // and still drops controls_allowed immediately if 0x659 goes stale (>150ms) or stock AEB fires.
+  for (int ext = 0; ext <= 1; ext++) {
+    const uint16_t param = (uint16_t)(1U | (ext ? 4U : 0U) | 16U | 64U | 128U);
+    assert(set_safety_hooks(SAFETY_TESLA_LEGACY, param) == 0);
+    timer_cnt = 100000U;
+
+    // 1. Activate Hybrid mode + fresh 0x659 heartbeat + engage via stalk MAIN
+    CANPacket_t c659 = {.addr = 0x659U, .bus = 0U, .data_len_code = 8, .data = {[5] = 0x42U}};
+    assert(!safety_tx_hook(&c659));
+    assert(safety.controls_allowed);
+    check_sync();
+
+    // 2. Car is moving and physical brake (0x20A main / 0x1F8 external, both in rx_checks) is pressed
+    const uint32_t id_brake = ext ? 0x1F8U : 0x20AU;
+    SAFETY_SET(vehicle_moving, true);
+    assert(safety.vehicle_moving);
+
+    // Hold brake for 2.5 seconds (> selfdrived's 2.0s mismatch_counter threshold) with 100ms 0x659 heartbeats
+    CANPacket_t c659_hb = {.addr = 0x659U, .bus = 0U, .data_len_code = 8, .data = {[5] = 0x40U}};
+    CANPacket_t brake_on = {.addr = id_brake, .bus = 0U, .data_len_code = 8, .data = {[0] = (2U << 2)}};
+    for (int i = 0; i < 25; i++) {
+      timer_cnt += 100000U;
+      assert(!safety_tx_hook(&c659_hb));
+      assert(safety_rx_hook(&brake_on));
+      assert(safety.controls_allowed);
+      assert(safety.tl.brake_lateral_only);
+      assert(!get_longitudinal_allowed());
+    }
+    check_sync();
+
+    // 3. Stale 0x659 (>150ms) while brake held -> must fail closed and drop controls_allowed
+    timer_cnt += 200000U;
+    assert(safety_rx_hook(&brake_on));
+    assert(!safety.controls_allowed);
+    assert(!safety.tl.brake_lateral_only);
+    check_sync();
+
+    // 4. Cancel then re-engage, hold brake, then real stock AEB (aeb_event=1) -> must drop controls_allowed
+    CANPacket_t brake_off = {.addr = id_brake, .bus = 0U, .data_len_code = 8, .data = {[0] = 0U}};
+    CANPacket_t c659_cancel = {.addr = 0x659U, .bus = 0U, .data_len_code = 8, .data = {[5] = 0x41U}};
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&brake_off));
+    assert(!safety_tx_hook(&c659_cancel));
+    timer_cnt += 20000U;
+    assert(!safety_tx_hook(&c659));
+    assert(safety.controls_allowed);
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&brake_on));
+    assert(safety.controls_allowed);
+    const uint32_t das_addr = ext ? 0x2BFU : 0x2B9U;
+    CANPacket_t aeb = make_das_control(das_addr, 2U, 4U, 1U, 1U, 288U, 375U, 511U, 0U);
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&aeb));
+    assert(!safety.controls_allowed);
+    check_sync();
+  }
+  puts("Hybrid brake_lateral_only (2.5s brake hold, longitudinal lockout, stale-0x659 and AEB fail-closed) passed");
+}
+
 int main(void) {
   test_non_hybrid_native_dispatch();
   test_hybrid_standby_and_v229_both_pandas();
   test_hybrid_steering_and_hold();
   test_v0112_steering_envelope();
+  test_hybrid_brake_lateral_only();
   return 0;
 }

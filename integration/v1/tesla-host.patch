@@ -3236,7 +3236,7 @@
    def update_legacy(self, can_parsers) -> structs.CarState:
      cp_party = can_parsers[Bus.party]
      cp_ap_party = can_parsers[Bus.ap_party]
-@@ -147,53 +1161,171 @@ class CarState(CarStateBase):
+@@ -147,53 +1161,208 @@ class CarState(CarStateBase):
  
      # Vehicle speed
      ret.vEgoRaw = cp_chassis.vl["ESP_B"]["ESP_vehicleSpeed"] * CV.KPH_TO_MS
@@ -3378,30 +3378,67 @@
 +
 +    # Unseen parsers contain zero-valued signals. Zero is also a valid
 +    # first detent, so require a timestamp before interpreting the byte.
-+    ret.followDistanceS = 255
-+    self.cruise_distance = 255
-+    stw = None
++    # Scan all buses so a mirrored/SNA copy never hides a live stalk detent.
++    positions = (0, 33, 66, 100, 133, 166, 200)
++    last_follow = getattr(self, "_legacy_last_follow_distance_s", None)
++    ret.followDistanceS = int(last_follow) if (last_follow is not None and 0 <= int(last_follow) <= 6) else 255
++    stw_candidates = []
 +    for bk in (Bus.party, Bus.chassis, Bus.pt, Bus.ap_party, Bus.ap_pt):
 +      parser = can_parsers.get(bk)
 +      if parser is None:
 +        continue
 +      if not parser.ts_nanos.get("STW_ACTN_RQ", {}).get("DTR_Dist_Rq", 0):
 +        continue
-+      stw = parser.vl["STW_ACTN_RQ"]
-+      break
++      _stw = parser.vl["STW_ACTN_RQ"]
++      _bus = int(getattr(parser, "bus", CANBUS.party))
++      _dtr = _stw.get("DTR_Dist_Rq")
++      try:
++        _dtr_i = int(_dtr) if _dtr is not None else None
++      except (TypeError, ValueError):
++        _dtr_i = None
++      stw_candidates.append((_stw, _bus, _dtr_i))
++
++    stw = None
++    stw_bus = None
++    if stw_candidates:
++      changed = [c for c in stw_candidates if (c[2] in positions and c[2] != getattr(self, "cruise_distance", 255))]
++      if changed:
++        stw, stw_bus, _ = changed[0]
++      else:
++        follow_bus = getattr(self, "_follow_stw_bus", None)
++        if follow_bus is not None:
++          for _stw, _bus, _dtr_i in stw_candidates:
++            if int(_bus) == int(follow_bus) and (_dtr_i in positions):
++              stw, stw_bus = _stw, _bus
++              break
++        if stw is None:
++          valid = [c for c in stw_candidates if c[2] in positions]
++          stw, stw_bus, _ = valid[0] if valid else (stw_candidates[0][0], stw_candidates[0][1], None)
++
 +    if stw is not None:
-+      self.msg_stw_actn_req = copy.copy(stw)
++      stw_seed = stw
++      for _stw, _bus, _ in stw_candidates:
++        if int(_bus) == int(CANBUS.party):
++          stw_seed = _stw
++          break
++      self.msg_stw_actn_req = copy.copy(stw_seed)
 +      self.stw_actn_bus = int(CANBUS.party)
-+      self.cruise_buttons = int(stw.get("SpdCtrlLvr_Stat", 0))
++      self.cruise_buttons = int(stw_seed.get("SpdCtrlLvr_Stat", 0))
 +      # Accept only the seven detents named in the Tesla DBC.
 +      # Reserved values must not silently select a shorter gap.
-+      positions = (0, 33, 66, 100, 133, 166, 200)
 +      dtr = stw.get("DTR_Dist_Rq")
-+      if dtr in positions:
-+        self.cruise_distance = int(dtr)
-+        ret.followDistanceS = positions.index(dtr)
++      try:
++        dtr_i = int(dtr) if dtr is not None else None
++      except (TypeError, ValueError):
++        dtr_i = None
++      if dtr_i in positions:
++        self._follow_stw_bus = int(stw_bus) if stw_bus is not None else getattr(self, "_follow_stw_bus", None)
++        self.cruise_distance = dtr_i
++        follow_s = positions.index(dtr_i)
++        self._legacy_last_follow_distance_s = follow_s
++        ret.followDistanceS = follow_s
 +
-+      raw_ts = int(stw.get("TurnIndLvr_Stat", 0))
++      raw_ts = int(stw_seed.get("TurnIndLvr_Stat", 0))
 +      self.turnSignalStalkState = self._filter_virtual_turn_stalk(raw_ts)
 +    else:
 +      self.cruise_buttons = 0
@@ -3423,7 +3460,7 @@
      # Gear
      ret.gearShifter = GEAR_MAP[self.can_defines["DI_torque2"]["DI_gear"].get(int(cp_chassis.vl["DI_torque2"]["DI_gear"]), "DI_GEAR_INVALID")]
  
-@@ -202,12 +1334,17 @@ class CarState(CarStateBase):
+@@ -202,12 +1371,17 @@ class CarState(CarStateBase):
      ret.doorOpen = any((self.can_defines["GTW_carState"][door].get(int(cp_chassis.vl["GTW_carState"][door]), "OPEN") == "OPEN") for door in DOORS)
  
      # Blinkers
@@ -3447,7 +3484,7 @@
  
      # Seatbelt
      if self.CP.flags & TeslaLegacyParams.NO_SDM1:
-@@ -215,34 +1352,188 @@ class CarState(CarStateBase):
+@@ -215,34 +1389,188 @@ class CarState(CarStateBase):
      else:
        ret.seatbeltUnlatched = cp_chassis.vl["SDM1"]["SDM_bcklDrivStatus"] != 1
  
