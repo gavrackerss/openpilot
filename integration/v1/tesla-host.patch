@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2014 @@
+@@ -1,81 +1,2131 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -71,11 +71,11 @@
 +
  from opendbc.can import CANPacker
 -from opendbc.car import Bus
--from opendbc.car.lateral import apply_steer_angle_limits_vm
 +from opendbc.car import Bus, structs
 +from opendbc.car.common.conversions import Conversions as CV
- from opendbc.car.interfaces import CarControllerBase
-+from opendbc.car.lateral import apply_steer_angle_limits_vm
++from opendbc.car.interfaces import CarControllerBase
+ from opendbc.car.lateral import apply_steer_angle_limits_vm
+-from opendbc.car.interfaces import CarControllerBase
 +
  from opendbc.car.tesla.teslacan import TeslaCAN
 -from opendbc.car.tesla.teslacan_legacy import TeslaCANRaven
@@ -192,12 +192,107 @@
 +  return not (hybrid_native_ap and exclusive_hybrid_selected) or bool(owner_request)
 +
 +
++class _SteerHandover:
++  """Model S/X legacy EPAS cooperative steering handover (100 Hz).
++
++  Pairs continuous VTB light-nudge blending (< 1.5 Nm) with explicit firm-push
++  yield, quiet-hands engage/resume gating, and a 1.0 s cubic smoothstep ease-in
++  so EPAS angle control never fights the driver or snaps back on resume.
++  """
++  OFF = 0
++  WAITING = 1
++  EASING = 2
++  STEERING = 3
++
++  QUIET_TORQUE = 1.0      # Nm: hands considered quiet below this torque
++  QUIET_FRAMES = 30       # 0.30 s @ 100 Hz before engage or resume
++  PUSH_TORQUE = 2.5       # Nm: firm short push yields quickly
++  PUSH_FRAMES = 20        # 0.20 s @ 100 Hz
++  STEADY_TORQUE = 1.5     # Nm: sustained steering push yields cleanly
++  STEADY_FRAMES = 60      # 0.60 s @ 100 Hz
++  EASE_FRAMES = 100       # 1.00 s @ 100 Hz cubic smoothstep ramp
++  EASE_START = 0.05       # 5% initial rate share -> 100%
++
++  def __init__(self):
++    self.state = self.OFF
++    self._quiet = 0
++    self._push = 0
++    self._steady = 0
++    self._ease = 0
++
++  def reset(self):
++    self.state = self.OFF
++    self._quiet = 0
++    self._push = 0
++    self._steady = 0
++    self._ease = 0
++
++  def _enter_waiting(self):
++    self.state = self.WAITING
++    self._quiet = 0
++    self._push = 0
++    self._steady = 0
++    self._ease = 0
++
++  def update(self, eligible: bool, torque: float, *,
++             hands_on_level: int = 0, hard_override: bool = False) -> tuple[bool, float]:
++    if not eligible:
++      self.reset()
++      return False, 0.0
++
++    if not math.isfinite(torque):
++      self._enter_waiting()
++      return False, 0.0
++
++    abs_t = abs(float(torque))
++
++    if self.state == self.OFF:
++      self._enter_waiting()
++
++    if self.state == self.WAITING:
++      if (not hard_override) and hands_on_level < 2 and abs_t < self.QUIET_TORQUE:
++        self._quiet += 1
++        if self._quiet >= self.QUIET_FRAMES:
++          self.state = self.EASING
++          self._ease = 0
++          self._push = 0
++          self._steady = 0
++          return True, self.EASE_START
++      else:
++        self._quiet = 0
++      return False, 0.0
++
++    if hard_override:
++      self._enter_waiting()
++      return False, 0.0
++
++    self._push = (self._push + 1) if abs_t >= self.PUSH_TORQUE else 0
++    self._steady = (self._steady + 1) if abs_t >= self.STEADY_TORQUE else 0
++    if self._push >= self.PUSH_FRAMES or self._steady >= self.STEADY_FRAMES:
++      self._enter_waiting()
++      return False, 0.0
++
++    if self.state == self.EASING:
++      self._ease += 1
++      if self._ease >= self.EASE_FRAMES:
++        self.state = self.STEERING
++        return True, 1.0
++      x = self._ease / self.EASE_FRAMES
++      smooth = x * x * (3.0 - 2.0 * x)
++      return True, self.EASE_START + (1.0 - self.EASE_START) * smooth
++
++    return True, 1.0
++
++
  class CarController(CarControllerBase):
 -  def __init__(self, dbc_names, CP):
 -    super().__init__(dbc_names, CP)
 -    self.apply_angle_last = 0
 -    self.packer = CANPacker(dbc_names[Bus.party])
 -    self.tesla_can = TeslaCAN(CP, self.packer)
+-
+-    # Vehicle model used for lateral limiting
+-    self.VM = VehicleModel(get_safety_CP())
 +  def __new__(cls, dbc_names, CP, VM=None):
 +    # Preserve native XNOR 1.0 non-legacy vehicle actuation without regressions.
 +    if cls is CarController and (CP.carFingerprint not in LEGACY_CARS or CP.carFingerprint == CAR.TESLA_MODEL_S_HW3):
@@ -223,6 +318,7 @@
 +    from opendbc.car.tesla.legacy_modules.LONG_module import LongController
 +    self.params = Params()
 +    self._vtb = self.params.get_bool("XnorTeslaVirtualTorqueBlending")
++    self._steer_handover = _SteerHandover() if self._vtb else None
 +    self._hybrid_owned_last = False
 +    self._long_module = LongController()
 +    self._cached_autopilot_disabled = False
@@ -343,9 +439,7 @@
 +    self._automated_cruise_action_time_ms = 0
 +    self._prev_cruise_buttons = BTN_IDLE
 +
- 
--    # Vehicle model used for lateral limiting
--    self.VM = VehicleModel(get_safety_CP())
++
 +    self._stw_seed = None
 +    self._stw_seed_bus = int(CANBUS.party)
 +    self._stw_last_send_frame = -100000
@@ -1425,6 +1519,7 @@
 -    # When enabling in a tight curve, we wait until user reduces steering force to start steering.
 -    # Canceling is done on rising edge and is handled generically with CC.cruiseControl.cancel
 -    lat_active = CC.latActive and CS.hands_on_level < 3
+-
 +    # 0.11.1 CarInterface.post_update parity: HSO owns the timed human-control
 +    # numb window. 0.11.2 removed post_update from the interface lifecycle, so
 +    # run the unchanged HSO state machine here where CC.latActive and actuators
@@ -1438,14 +1533,7 @@
 +      ))
 +    except Exception:
 +      CS.human_control = False
- 
--    if self.frame % 2 == 0:
--      # Angular rate limit based on speed
--      self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
--                                                          lat_active, CarControllerParams, self.VM)
--      if isinstance(self.tesla_can, TeslaCANRaven):
--        cntr = (self.frame // 2) % 16
--        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
++
 +    self._track_human_cruise_actions(CS)
 +
 +
@@ -1618,8 +1706,7 @@
 +      if op_enabled and not raw_native_lkas:
 +        self._process_stalk_actions(CS, can_sends)
 +        autoresume_stalk_sent = self._v241_auto_resume_stalk(CC, CS, can_sends, native_lkas=raw_native_lkas)
-       else:
--        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
++      else:
 +        # Still observe/reset the brake-cycle latch even when native Tesla LKAS owns
 +        # the stalk lifecycle; never emit a competing synthetic RES in that state.
 +        self._v241_auto_resume_stalk(CC, CS, can_sends, native_lkas=raw_native_lkas)
@@ -1635,10 +1722,7 @@
 +          self._stw_release_frame = -1
 +      if not autoresume_stalk_sent:
 +        self._speed_limit_sync(CC, CS, can_sends)
- 
--    if self.frame % 10 == 0 and self.CP.carFingerprint not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1, ):
--      cntr = (self.frame // 10) % 16
--      can_sends.append(self.tesla_can.create_steering_allowed(cntr))
++
 +    # Normal xnor: OP owns lateral directly only in Autopilot Disabled mode.
 +    # V180 Hybrid uses the genuine AP 0x488 stream as a carrier whether Tesla Autosteer is idle
 +    # (controlType=0) or active. OP never becomes a second physical sender: userspace emits a
@@ -1648,14 +1732,7 @@
 +    # Tesla's native hands-on supervision lifecycle).
 +    hybrid_carrier_overlay = bool(hybrid_native_ap)
 +    native_ap_lateral_active = bool(getattr(cs_out, "stockLkas", False)) if cs_out is not None else False
- 
--    # Longitudinal control
--    if self.CP.openpilotLongitudinalControl:
--      if self.frame % 4 == 0:
--        state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
--        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
--        cntr = (self.frame // 4) % 8
--        can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.out.gasPressed))
++
 +    # V211: genuine native 0x488 ownership and OP's independent lane-change
 +    # request are mutually exclusive. Tesla state 4 does not grant OP actuator
 +    # authority; OP can run on the genuine idle carrier only after native LKAS
@@ -1702,7 +1779,7 @@
 +          cloudlog.warning('[XNOR_V210_ALC_LIMIT] native_unavailable=4 OP_plan_active=1 '
 +                           'physical_steering_still_subject_to_native_10deg_guard; no_forced_takeover')
 +          self._v210_alc_conflict_log_frame = int(self.frame)
- 
++
 +    # XNOR_V186_HYBRID_EAC_RECOVERY:
 +    # The V185 logs prove that after a physical co-op takeover Tesla can drop native Autosteer
 +    # (raw 0x488 type 1 -> 0) while OP stays enabled and keeps overlaying type-1 steering onto the
@@ -1730,11 +1807,7 @@
 +      if native_ap_lateral_active and eac_status_raw == 2 and eac_error_raw == 0:
 +        self._hybrid_drop_frame = -1
 +      self._hybrid_native_lkas_prev = bool(native_ap_lateral_active)
-     else:
--      # Increment counter so cancel is prioritized even without openpilot longitudinal
--      if CC.cruiseControl.cancel:
--        cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
--        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
++    else:
 +      self._hybrid_eac_recovery = False
 +      self._hybrid_native_lkas_prev = False
 +
@@ -1744,16 +1817,38 @@
 +    # V202: restore original HSO's finite hands-on steering override for Hybrid, too. During
 +    # the original numb window there must be no active OP steering template; genuine Tesla
 +    # carrier and V199 safety-side neutral/re-arm continue unchanged.
-+    human_control_blocks_lateral = bool(human_control)
-+    lat_active = (
-+      bool(CC.latActive) and
-+      (autopilot_disabled or hybrid_carrier_overlay) and
-+      (not CS.out.cruiseState.standstill) and
-+      (not human_control_blocks_lateral) and
-+      # A stale physical EPAS sample must not become a fresh VTB steering request.
-+      (not self._vtb or math.isfinite(getattr(CS, "physical_steer_torque", math.nan))) and
-+      (not steer_inhibit)
-+    )
++    handover_rate_share = 1.0
++    if self._steer_handover is not None:
++      base_lat_eligible = (
++        bool(CC.latActive) and
++        (autopilot_disabled or hybrid_carrier_overlay) and
++        (not CS.out.cruiseState.standstill) and
++        (not steer_inhibit)
++      )
++      handover_eligible = bool(
++        base_lat_eligible and
++        (not self._hybrid_coop_rearm) and
++        (not (hybrid_native_ap and native_ap_lateral_active))
++      )
++      handover_allowed, handover_rate_share = self._steer_handover.update(
++        handover_eligible,
++        getattr(CS, "physical_steer_torque", math.nan),
++        hands_on_level=hands_on_level,
++        hard_override=(hands_on_level >= 3),
++      )
++      human_control_blocks_lateral = not handover_allowed
++      lat_active = bool(base_lat_eligible and handover_allowed)
++    else:
++      human_control_blocks_lateral = bool(human_control)
++      lat_active = (
++        bool(CC.latActive) and
++        (autopilot_disabled or hybrid_carrier_overlay) and
++        (not CS.out.cruiseState.standstill) and
++        (not human_control_blocks_lateral) and
++        # A stale physical EPAS sample must not become a fresh VTB steering request.
++        (not self._vtb or math.isfinite(getattr(CS, "physical_steer_torque", math.nan))) and
++        (not steer_inhibit)
++      )
 +
 +    # Steering warm-up: for a short window after lateral becomes active, command current wheel angle.
 +    # This prevents an initial command step (EPS inhibit) when engaging with the wheel turned.
@@ -1891,13 +1986,40 @@
 +      hybrid_owned = hybrid_owned and v212_ready
 +    restart = self._hybrid_steering_cycle(hybrid_owned)
 +    # Steering (50Hz)
-+    if self.frame % 2 == 0:
+     if self.frame % 2 == 0:
+-      # Angular rate limit based on speed
+-      self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
+-                                                          lat_active, CarControllerParams, self.VM)
+-      if isinstance(self.tesla_can, TeslaCANRaven):
+-        cntr = (self.frame // 2) % 16
+-        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
 +      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
 +          native_alc_owns_steer or native_alc_handback or blocked_alc or
 +          (int(self.frame) < int(self._steer_warmup_until_frame)) or
 +          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
 +        apply_angle = float(CS.out.steeringAngleDeg)
-+      else:
+       else:
+-        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
+-
+-    if self.frame % 10 == 0 and self.CP.carFingerprint not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1, ):
+-      cntr = (self.frame // 10) % 16
+-      can_sends.append(self.tesla_can.create_steering_allowed(cntr))
+-
+-    # Longitudinal control
+-    if self.CP.openpilotLongitudinalControl:
+-      if self.frame % 4 == 0:
+-        state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
+-        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+-        cntr = (self.frame // 4) % 8
+-        can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.out.gasPressed))
+-
+-    else:
+-      # Increment counter so cancel is prioritized even without openpilot longitudinal
+-      if CC.cruiseControl.cancel:
+-        cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
+-        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
+-
+-    # TODO: HUD control
 +        desired_angle = self._lane_positioned_target_angle(
 +          float(actuators.steeringAngleDeg),
 +          float(CS.out.steeringAngleDeg),
@@ -1912,6 +2034,8 @@
 +          CarControllerParams,
 +          self.VM,
 +        ))
++        if handover_rate_share < 1.0:
++          apply_angle = float(self.apply_angle_last) + (apply_angle - float(self.apply_angle_last)) * float(handover_rate_share)
 +
 +      self.apply_angle_last = float(apply_angle)
 +
@@ -2078,8 +2202,7 @@
 +    # V229 Unity-style stop-and-go DAS_control templates (both pandas).
 +    if self._v229_stopgo_selected and self.CP.openpilotLongitudinalControl:
 +      self._v229_stopgo_long(CC, CS, can_sends)
- 
--    # TODO: HUD control
++
      new_actuators = actuators.as_builder()
 -    new_actuators.steeringAngleDeg = self.apply_angle_last
 +    new_actuators.steeringAngleDeg = float(self.apply_angle_last)

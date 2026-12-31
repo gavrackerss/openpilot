@@ -215,3 +215,45 @@ discard=[]
 controller._v229_stopgo_long(ctx,control,state,discard)
 assert not discard and ctx._v229_mode=='invalid_pair'
 print('Real V229 DBC encoders, all counters, incomplete or mismatched pairs and all-or-none host output passed')
+
+ho = cc._SteerHandover()
+assert ho.update(False, 0.0) == (False, 0.0) and ho.state == ho.OFF
+# Busy hands at engage keep handover in WAITING until 30 quiet frames (< 1.0 Nm and hands_on_level < 2)
+assert ho.update(True, 1.2) == (False, 0.0) and ho.state == ho.WAITING
+assert ho.update(True, 0.2, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
+for _ in range(ho.QUIET_FRAMES - 1):
+  assert ho.update(True, 0.5, hands_on_level=1) == (False, 0.0)
+assert ho.update(True, 0.5, hands_on_level=1) == (True, ho.EASE_START) and ho.state == ho.EASING
+# Monotonic cubic smoothstep across EASE_FRAMES into STEERING
+prev_share = ho.EASE_START
+for i in range(1, ho.EASE_FRAMES):
+  allowed, share = ho.update(True, 0.2)
+  assert allowed and prev_share < share < 1.0, (i, prev_share, share)
+  prev_share = share
+assert ho.update(True, 0.2) == (True, 1.0) and ho.state == ho.STEERING
+# Light nudge (< 1.5 Nm) stays in STEERING so VTB blends without dropping EPAS
+for _ in range(100):
+  assert ho.update(True, -1.2) == (True, 1.0) and ho.state == ho.STEERING
+# Sustained push (>= 1.5 Nm for 60 frames) yields cleanly to WAITING
+for _ in range(ho.STEADY_FRAMES - 1):
+  assert ho.update(True, 1.6) == (True, 1.0)
+assert ho.update(True, 1.6) == (False, 0.0) and ho.state == ho.WAITING
+# Quiet hands -> EASING -> hard short push (>= 2.5 Nm for 20 frames) yields quickly
+for _ in range(ho.QUIET_FRAMES):
+  allowed, share = ho.update(True, 0.1)
+assert allowed and ho.state == ho.EASING
+for _ in range(ho.PUSH_FRAMES - 1):
+  allowed, _ = ho.update(True, -2.6)
+  assert allowed
+assert ho.update(True, -2.6) == (False, 0.0) and ho.state == ho.WAITING
+# Hard override (hands_on_level >= 3) and NaN torque yield immediately
+for _ in range(ho.QUIET_FRAMES):
+  ho.update(True, 0.0)
+assert ho.state == ho.EASING
+assert ho.update(True, 0.0, hands_on_level=3, hard_override=True) == (False, 0.0) and ho.state == ho.WAITING
+for _ in range(ho.QUIET_FRAMES):
+  ho.update(True, 0.0)
+assert ho.update(True, math.nan) == (False, 0.0) and ho.state == ho.WAITING
+assert ho.update(False, 0.0) == (False, 0.0) and ho.state == ho.OFF
+print('Model S _SteerHandover quiet-hands engage, VTB light-nudge hold, dual push yield, NaN fail-safe and 1.0 s smoothstep passed')
+
