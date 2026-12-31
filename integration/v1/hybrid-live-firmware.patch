@@ -2695,50 +2695,40 @@ index fcb8f70..483bf31 100644
    const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
    const float curvature_factor = get_curvature_factor(fudged_speed, params);
 diff --git a/openpilot/selfdrive/controls/lib/accel_boost.py b/openpilot/selfdrive/controls/lib/accel_boost.py
-index 4782dc8..47c8e49 100644
+index 4782dc8..e63e81c 100644
 --- a/openpilot/selfdrive/controls/lib/accel_boost.py
 +++ b/openpilot/selfdrive/controls/lib/accel_boost.py
-@@ -28,14 +28,39 @@ class AccelBoost:
-     self.bias_filter.x = 0.0
- 
-   def update(self, sm, output_a_target_e2e, curve_offset):
--    bias, gain = get_accel_boost(sm['selfdriveState'].personality)
-+    personality = sm['selfdriveState'].personality
-+    cs = sm['carState']
-+    follow_s = int(getattr(cs, 'followDistanceS', 255))
-+    tesla_stalk_valid = 0 <= follow_s <= 6
-+    if tesla_stalk_valid:
-+      if follow_s <= 1:
-+        personality = log.LongitudinalPersonality.aggressive
-+      elif follow_s <= 4:
-+        personality = log.LongitudinalPersonality.standard
-+      else:
-+        personality = log.LongitudinalPersonality.relaxed
-+
-+    bias, gain = get_accel_boost(personality)
-     pos = sm['modelV2'].position
-     # m/s the plan's average speed over the next 10 s (distance / time) runs ahead of the current speed
--    plan_ahead = pos.x[-1] / pos.t[-1] - max(sm['carState'].vEgo, 1.0) if len(pos.x) else PLAN_GATE[0]
-+    plan_ahead = pos.x[-1] / pos.t[-1] - max(cs.vEgo, 1.0) if len(pos.x) else PLAN_GATE[0]
-     self.plan_ahead_filter.update(plan_ahead)
-     gate = np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0]) if curve_offset == 0.0 else 0.0  # clear road ahead, none while slowing for a curve
-     self.bias_filter.x = min(self.bias_filter.x, bias * gate)  # drop at once when a slowdown shows up in the plan
+@@ -38,4 +38,31 @@ class AccelBoost:
      self.bias_filter.update(bias * gate)  # come back slowly once it clears
  
      gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
 -    return output_a_target_e2e + gas_boost + self.bias_filter.x
 +    boosted = output_a_target_e2e + gas_boost + self.bias_filter.x
 +
-+    # xnor: When following a moving lead car with a shorter Tesla stalk gap (1..5 -> 0.7..1.5 s),
-+    # let LongitudinalMpc (which reads followDistanceS) own the gap instead of Scarab's fixed-gap e2e output.
-+    # Always preserve e2e for stops, slow/close leads, curves, and strong e2e braking (< -1.2 m/s^2).
-+    if tesla_stalk_valid and follow_s <= 4 and curve_offset == 0.0 and output_a_target_e2e > -1.2:
++    # xnor: Gentle stalk follow-distance nudge behind a steady moving lead on a straight road.
++    # Never bypass e2e with ACCEL_MAX, never override UI personality, and never nudge when
++    # approaching a curve, slower lead, stop, or any e2e braking (< -0.25 m/s^2).
++    cs = sm['carState']
++    follow_s = int(getattr(cs, 'followDistanceS', 255))
++    if 0 <= follow_s <= 3 and curve_offset == 0.0 and -0.25 <= output_a_target_e2e <= 0.25:
 +      has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
 +      lead = sm['radarState'].leadOne if has_radar else None
-+      e2e_stop = bool(sm['modelV2'].action.shouldStop)
-+      if (lead is not None and bool(lead.present) and
-+          float(lead.vLead) > 3.0 and float(lead.dRel) > 8.0 and not e2e_stop):
-+        return max(boosted, 2.0)
++      model = sm['modelV2']
++      e2e_stop = bool(model.action.shouldStop)
++      if (lead is not None and bool(lead.present) and not e2e_stop and
++          float(lead.vLead) > 5.0 and float(lead.vLead) >= float(cs.vEgo) - 1.5):
++        t_follow = 0.7 + float(follow_s) * 0.2
++        desired_d = float(cs.vEgo) * t_follow + 6.0
++        d_rel = float(lead.dRel)
++        if desired_d + 2.0 < d_rel < float(cs.vEgo) * 2.5 + 15.0:
++          # Suppress nudge if any curve (> 1.2 m/s^2 lateral accel) appears in the next 5 s
++          curve_ahead = any(
++            t < 5.0 and abs(v * yr) >= 1.2
++            for t, v, yr in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False)
++          )
++          if not curve_ahead:
++            gap_nudge = float(np.interp(follow_s, [0, 3], [0.25, 0.08]))
++            return boosted + gap_nudge
 +
 +    return boosted
 diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
