@@ -187,33 +187,40 @@ static void test_hybrid_steering_and_hold(void) {
 }
 
 static void test_v0112_steering_envelope(void) {
-  // Verify restored 0.11.2 envelope (3.5 m/s^2 accel + roll, 5.0 m/s^3 jerk + roll)
+  // Verify live Hybrid steering envelope (4.0 m/s^2 accel + roll, 5.0 m/s^3 jerk + roll)
   // in non-Hybrid mode at 15 m/s (fudged_speed = 14 m/s):
-  // stock 1.0 caps at ~1.1 deg/frame and ~51.8 deg; 0.11.2 allows ~1.7 deg/frame and ~59.0 deg.
+  // stock 1.0 caps at ~1.1 deg/frame and ~51.8 deg; live allows ~1.61 deg/frame and ~66.2 deg.
+  // Also verify ESP_B (0x155) speed decode uses bytes 5..6 big-endian and ignores data[4] checksum.
   assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 1U | 16U) == 0);
   timer_cnt = 100000U;
   SAFETY_SET(controls_allowed, true);
-  SAFETY_SET(vehicle_speed.min, 15000);
-  SAFETY_SET(vehicle_speed.max, 15000);
+  // 54.00 kph = 15.0 m/s -> raw_kph = 5400 = 0x1518 (data[5]=0x15, data[6]=0x18); put 0xFF in data[4] checksum
+  CANPacket_t esp_b = {.addr = 0x155U, .bus = 0U, .data_len_code = 8, .data = {[4] = 0xFFU, [5] = 0x15U, [6] = 0x18U}};
+  for (int i = 0; i < 6; i++) {
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&esp_b));
+  }
+  assert(safety.vehicle_speed.min == 15000 && safety.vehicle_speed.max == 15000);
+  check_sync();
 
-  // +1.4 deg step (exceeds 1.0's 3.59 m/s^3 cap, within 0.11.2's 5.59 m/s^3 cap) -> allowed
+  // +1.4 deg step (exceeds 1.0's 3.59 m/s^3 cap, within live 5.59 m/s^3 cap) -> allowed
   int angle = 14;
   CANPacket_t step_ok = make_steer(0U, angle, 1U, 1U);
   assert(safety_tx_hook(&step_ok));
   check_sync();
 
-  // Ramp smoothly to +55.0 deg (exceeds 1.0's 3.59 m/s^2 cap, within 0.11.2's 4.09 m/s^2 cap) -> allowed
-  for (uint8_t c = 2U; angle < 550; c = (uint8_t)((c + 1U) & 0x0FU)) {
+  // Ramp smoothly to +62.0 deg (exceeds 3.5 m/s^2 cap of ~59.0 deg, within 4.0 m/s^2 cap of ~66.2 deg) -> allowed
+  for (uint8_t c = 2U; angle < 620; c = (uint8_t)((c + 1U) & 0x0FU)) {
     timer_cnt += 20000U;
-    angle = (angle + 14 > 550) ? 550 : (angle + 14);
+    angle = (angle + 14 > 620) ? 620 : (angle + 14);
     CANPacket_t ramp = make_steer(0U, angle, 1U, c);
     assert(safety_tx_hook(&ramp));
   }
   check_sync();
 
-  // Step past 0.11.2's ~59.0 deg accel cap (+60.5 deg) -> rejected
+  // Step past 4.0 m/s^2's ~66.2 deg accel cap (+67.5 deg) -> rejected
   timer_cnt += 20000U;
-  CANPacket_t over_accel = make_steer(0U, 605, 1U, 3U);
+  CANPacket_t over_accel = make_steer(0U, 675, 1U, 3U);
   assert(!safety_tx_hook(&over_accel));
   check_sync();
 
@@ -222,7 +229,7 @@ static void test_v0112_steering_envelope(void) {
   CANPacket_t over_jerk = make_steer(0U, 22, 1U, 4U);
   assert(!safety_tx_hook(&over_jerk));
   check_sync();
-  puts("Restored 0.11.2 steering envelope (3.5 m/s^2 accel, 5.0 m/s^3 jerk) passed");
+  puts("Live steering envelope (4.0 m/s^2 accel, 5.0 m/s^3 jerk) and ESP_B speed decode passed");
 }
 
 static void test_hybrid_brake_lateral_only(void) {

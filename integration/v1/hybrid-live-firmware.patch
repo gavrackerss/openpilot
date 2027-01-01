@@ -1,3 +1,40 @@
+diff --git a/opendbc_repo/opendbc/car/lateral.py b/opendbc_repo/opendbc/car/lateral.py
+index 5d2b1af..d36077b 100644
+--- a/opendbc_repo/opendbc/car/lateral.py
++++ b/opendbc_repo/opendbc/car/lateral.py
+@@ -9,13 +9,15 @@ FRICTION_THRESHOLD = 0.2
+ # - ISO 11270
+ ISO_LATERAL_ACCEL = 3.0  # m/s^2
+ ISO_LATERAL_JERK = 5.0  # m/s^3
++# xnor: increased lateral accel (no roll) for tight low-speed bends, must match drive_helpers.py and safety/lateral.h
++LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 1.0  # 4.0 m/s^2
+ 
+ # - Common angle/curvature safety limits
+ # Add extra tolerance for average banked road since safety doesn't have the roll
+ AVERAGE_ROAD_ROLL = 0.06  # ~3.4 degrees, 6% superelevation. higher actual roll lowers lateral acceleration
+-MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^2
+-# Lower than ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK
+-MAX_LATERAL_JERK = 3.0 + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^3
++MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~4.59 m/s^2
++# ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK and drive_helpers.py
++MAX_LATERAL_JERK = ISO_LATERAL_JERK + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~5.59 m/s^3
+ 
+ 
+ # TODO: deprecate in favor of vehicle-model-based limiting
+@@ -155,8 +157,11 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
+   # *** max lateral jerk limit ***
+   max_angle_delta = get_max_angle_delta_vm(v_ego_raw, VM, limits)
+ 
+-  # prevent fault/low speed comfort
+-  max_angle_delta = min(max_angle_delta, limits.ANGLE_LIMITS.MAX_ANGLE_RATE)
++  # prevent fault/low speed comfort: taper crawl-speed rate to avoid standstill/low-speed hunting
++  # while ramping smoothly to full LEGACY_ANGLE_LIMITS (7 deg/frame) for tight urban turns/roundabouts
++  angle_limits = getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)
++  max_rate = float(np.interp(v_ego_raw, [1.5, 4.0, 6.0], [3.5, 5.5, float(angle_limits.MAX_ANGLE_RATE)]))
++  max_angle_delta = min(max_angle_delta, max_rate)
+   new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+ 
+   # *** max lateral accel limit ***
 diff --git a/opendbc_repo/opendbc/safety/declarations.h b/opendbc_repo/opendbc/safety/declarations.h
 index f77cd5b..35df9f2 100644
 --- a/opendbc_repo/opendbc/safety/declarations.h
@@ -129,8 +166,61 @@ index f77cd5b..35df9f2 100644
  int set_safety_hooks(uint16_t mode, uint16_t param);
  
  extern const safety_hooks chrysler_cusw_hooks;
+diff --git a/opendbc_repo/opendbc/safety/lateral.h b/opendbc_repo/opendbc/safety/lateral.h
+index fcb8f70..76fc9ce 100644
+--- a/opendbc_repo/opendbc/safety/lateral.h
++++ b/opendbc_repo/opendbc/safety/lateral.h
+@@ -7,6 +7,9 @@ static uint32_t safety_ts;
+ 
+ // ISO 11270
+ static const float ISO_LATERAL_ACCEL = 3.0f;  // m/s^2
++static const float ISO_LATERAL_JERK = 5.0f;  // m/s^3
++// xnor: increased lateral accel (no roll) for tight low-speed bends. Must match opendbc/car/lateral.py and drive_helpers.py
++static const float LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 1.0f;  // 4.0 m/s^2
+ 
+ static const float EARTH_G = 9.81f;
+ static const float AVERAGE_ROAD_ROLL = 0.06f;  // ~3.4 degrees, 6% superelevation
+@@ -259,9 +262,9 @@ static bool steer_angle_cmd_checks(int desired_angle, bool steer_control_enabled
+ // Safety checks for curvature-based steering commands
+ static bool steer_curvature_cmd_checks(int desired_curvature, int steer_power, bool steer_control_enabled, const CurvatureSteeringLimits limits) {
+   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
+-  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
+-  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
+-  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
++  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.59 m/s^2
++  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
++  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
+ 
+   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
+   bool violation = false;
+@@ -371,9 +374,9 @@ static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enab
+   // TODO: remove the inaccurate breakpoint angle limiting function above and always use this one
+ 
+   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
+-  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
+-  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
+-  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
++  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.59 m/s^2
++  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
++  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
+ 
+   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
+   const float curvature_factor = get_curvature_factor(fudged_speed, params);
+diff --git a/opendbc_repo/opendbc/safety/longitudinal.h b/opendbc_repo/opendbc/safety/longitudinal.h
+index c812054..addad5f 100644
+--- a/opendbc_repo/opendbc/safety/longitudinal.h
++++ b/opendbc_repo/opendbc/safety/longitudinal.h
+@@ -4,7 +4,7 @@
+ #include "opendbc/safety/declarations.h"
+ 
+ bool get_longitudinal_allowed(void) {
+-  return safety.controls_allowed && !safety.gas_pressed_prev;
++  return safety.controls_allowed && !safety.gas_pressed_prev && !safety.tl.brake_lateral_only;
+ }
+ 
+ // Safety checks for longitudinal actuation
 diff --git a/opendbc_repo/opendbc/safety/modes/tesla_legacy.h b/opendbc_repo/opendbc/safety/modes/tesla_legacy.h
-index 704abd5..8e4b29a 100644
+index 704abd5..606ca8d 100644
 --- a/opendbc_repo/opendbc/safety/modes/tesla_legacy.h
 +++ b/opendbc_repo/opendbc/safety/modes/tesla_legacy.h
 @@ -7,7 +7,7 @@
@@ -923,7 +1013,7 @@ index 704abd5..8e4b29a 100644
 +        pcm_cruise_check(cruise_engaged);
 +      }
 +    } else if (!safety.tl.external_panda && (addr == 0x155)) {  // ESP_B (chassis-only vehicle speed)
-+      const uint16_t raw_kph = (uint16_t)((((uint16_t)msg->data[5]) << 8) | msg->data[4]);
++      const uint16_t raw_kph = (uint16_t)GET_BYTES_BE(msg, 5, 2);
 +      const float speed_ms = ((float)raw_kph) * 0.01f * (float)KPH_TO_MS;
 +      UPDATE_VEHICLE_SPEED(speed_ms);
 +    } else if (safety.tl.external_panda && (addr == id_ditrq2)) {  // PT: DI_torque2.DI_vehicleSpeed 16|12 (0.05,-25) MPH
@@ -2522,6 +2612,77 @@ index 144fb23..9caa608 100644
  // 1Hz safety function called by main
  void safety_tick(void) {
    safety_ts = microsecond_timer_get();
+diff --git a/openpilot/selfdrive/controls/lib/accel_boost.py b/openpilot/selfdrive/controls/lib/accel_boost.py
+index 4782dc8..e63e81c 100644
+--- a/openpilot/selfdrive/controls/lib/accel_boost.py
++++ b/openpilot/selfdrive/controls/lib/accel_boost.py
+@@ -38,4 +38,31 @@ class AccelBoost:
+     self.bias_filter.update(bias * gate)  # come back slowly once it clears
+ 
+     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
+-    return output_a_target_e2e + gas_boost + self.bias_filter.x
++    boosted = output_a_target_e2e + gas_boost + self.bias_filter.x
++
++    # xnor: Gentle stalk follow-distance nudge behind a steady moving lead on a straight road.
++    # Never bypass e2e with ACCEL_MAX, never override UI personality, and never nudge when
++    # approaching a curve, slower lead, stop, or any e2e braking (< -0.25 m/s^2).
++    cs = sm['carState']
++    follow_s = int(getattr(cs, 'followDistanceS', 255))
++    if 0 <= follow_s <= 3 and curve_offset == 0.0 and -0.25 <= output_a_target_e2e <= 0.25:
++      has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
++      lead = sm['radarState'].leadOne if has_radar else None
++      model = sm['modelV2']
++      e2e_stop = bool(model.action.shouldStop)
++      if (lead is not None and bool(lead.present) and not e2e_stop and
++          float(lead.vLead) > 5.0 and float(lead.vLead) >= float(cs.vEgo) - 1.5):
++        t_follow = 0.7 + float(follow_s) * 0.2
++        desired_d = float(cs.vEgo) * t_follow + 6.0
++        d_rel = float(lead.dRel)
++        if desired_d + 2.0 < d_rel < float(cs.vEgo) * 2.5 + 15.0:
++          # Suppress nudge if any curve (> 1.2 m/s^2 lateral accel) appears in the next 5 s
++          curve_ahead = any(
++            t < 5.0 and abs(v * yr) >= 1.2
++            for t, v, yr in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False)
++          )
++          if not curve_ahead:
++            gap_nudge = float(np.interp(follow_s, [0, 3], [0.25, 0.08]))
++            return boosted + gap_nudge
++
++    return boosted
+diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
+index c350cff..bcf095a 100644
+--- a/openpilot/selfdrive/controls/lib/drive_helpers.py
++++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
+@@ -10,7 +10,8 @@ MIN_STABLE_DELAY = 0.3
+ 
+ # EU guidelines
+ MAX_LATERAL_JERK = 5.0  # m/s^3
+-MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
++# xnor: increased lateral accel for tight low-speed bends, must match opendbc car/lateral.py and safety/lateral.h
++MAX_LATERAL_ACCEL_NO_ROLL = 4.0  # m/s^2
+ 
+ 
+ def should_stop(v_ego: float, a_target: float) -> bool:
+@@ -27,7 +28,19 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
+ def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
+   # This function respects ISO lateral jerk and acceleration limits + a max curvature
+   v_ego = max(v_ego, MIN_SPEED)
++  # xnor: small-signal low-speed chatter damper (fades to zero on real turn-ins to avoid phase-lag wobble)
++  if v_ego < 8.0:
++    curv_err = abs(new_curvature - prev_curvature)
++    speed_tau = float(np.interp(v_ego, [3.0, 8.0], [0.08, 0.0]))
++    err_scale = float(np.interp(curv_err, [0.008, 0.020], [1.0, 0.0]))
++    low_speed_tau = speed_tau * err_scale
++    if low_speed_tau > 0.0:
++      new_curvature = smooth_value(new_curvature, prev_curvature, low_speed_tau, dt=DT_CTRL)
+   max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
++  # xnor: match low-speed curvature rate inside opendbc/car/lateral.py taper to prevent rate windup and false saturation alerts
++  if v_ego < 7.0:
++    max_low_speed_curv_rate = float(np.interp(v_ego, [1.5, 4.0, 6.0], [0.062, 0.098, 0.125]))
++    max_curvature_rate = min(max_curvature_rate, max_low_speed_curv_rate)
+   new_curvature = np.clip(new_curvature,
+                           prev_curvature - max_curvature_rate * DT_CTRL,
+                           prev_curvature + max_curvature_rate * DT_CTRL)
 diff --git a/panda/board/drivers/bxcan.h b/panda/board/drivers/bxcan.h
 index 0f2735b..3dfe4b7 100644
 --- a/panda/board/drivers/bxcan.h
@@ -2617,156 +2778,3 @@ index 10be8b1..2bd2a81 100644
        can_health[can_number].total_fwd_cnt += 1U;
      }
  
-diff --git a/opendbc_repo/opendbc/car/lateral.py b/opendbc_repo/opendbc/car/lateral.py
-index 5d2b1af..1312010 100644
---- a/opendbc_repo/opendbc/car/lateral.py
-+++ b/opendbc_repo/opendbc/car/lateral.py
-@@ -9,13 +9,15 @@ FRICTION_THRESHOLD = 0.2
- # - ISO 11270
- ISO_LATERAL_ACCEL = 3.0  # m/s^2
- ISO_LATERAL_JERK = 5.0  # m/s^3
-+# xnor: restored 0.11.2 lateral accel (no roll), must match drive_helpers.py MAX_LATERAL_ACCEL_NO_ROLL and safety/lateral.h
-+LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 0.5  # 3.5 m/s^2
- 
- # - Common angle/curvature safety limits
- # Add extra tolerance for average banked road since safety doesn't have the roll
- AVERAGE_ROAD_ROLL = 0.06  # ~3.4 degrees, 6% superelevation. higher actual roll lowers lateral acceleration
--MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^2
--# Lower than ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK
--MAX_LATERAL_JERK = 3.0 + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~3.6 m/s^3
-+MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~4.09 m/s^2
-+# ISO 11270 lateral jerk limit (5.0 m/s^3) with bank tolerance, matches safety MAX_LATERAL_JERK and drive_helpers.py
-+MAX_LATERAL_JERK = ISO_LATERAL_JERK + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)  # ~5.59 m/s^3
- 
- 
- # TODO: deprecate in favor of vehicle-model-based limiting
-@@ -155,8 +157,11 @@ def apply_steer_angle_limits_vm(apply_angle: float, apply_angle_last: float, v_e
-   # *** max lateral jerk limit ***
-   max_angle_delta = get_max_angle_delta_vm(v_ego_raw, VM, limits)
- 
--  # prevent fault/low speed comfort
--  max_angle_delta = min(max_angle_delta, limits.ANGLE_LIMITS.MAX_ANGLE_RATE)
-+  # prevent fault/low speed comfort: taper crawl-speed rate to avoid standstill/low-speed hunting
-+  # while ramping smoothly to full LEGACY_ANGLE_LIMITS (7 deg/frame) for tight urban turns/roundabouts
-+  angle_limits = getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)
-+  max_rate = float(np.interp(v_ego_raw, [2.0, 4.0, 6.0], [2.0, 4.5, float(angle_limits.MAX_ANGLE_RATE)]))
-+  max_angle_delta = min(max_angle_delta, max_rate)
-   new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
- 
-   # *** max lateral accel limit ***
-diff --git a/opendbc_repo/opendbc/safety/lateral.h b/opendbc_repo/opendbc/safety/lateral.h
-index fcb8f70..483bf31 100644
---- a/opendbc_repo/opendbc/safety/lateral.h
-+++ b/opendbc_repo/opendbc/safety/lateral.h
-@@ -7,6 +7,9 @@ static uint32_t safety_ts;
- 
- // ISO 11270
- static const float ISO_LATERAL_ACCEL = 3.0f;  // m/s^2
-+static const float ISO_LATERAL_JERK = 5.0f;  // m/s^3
-+// xnor: restored 0.11.2 lateral accel (no roll). Must match opendbc/car/lateral.py and drive_helpers.py
-+static const float LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 0.5f;  // 3.5 m/s^2
- 
- static const float EARTH_G = 9.81f;
- static const float AVERAGE_ROAD_ROLL = 0.06f;  // ~3.4 degrees, 6% superelevation
-@@ -259,9 +262,9 @@ static bool steer_angle_cmd_checks(int desired_angle, bool steer_control_enabled
- // Safety checks for curvature-based steering commands
- static bool steer_curvature_cmd_checks(int desired_curvature, int steer_power, bool steer_control_enabled, const CurvatureSteeringLimits limits) {
-   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
--  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
--  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
--  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
-+  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.09 m/s^2
-+  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
-+  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
- 
-   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
-   bool violation = false;
-@@ -371,9 +374,9 @@ static bool steer_angle_cmd_checks_vm(int desired_angle, bool steer_control_enab
-   // TODO: remove the inaccurate breakpoint angle limiting function above and always use this one
- 
-   // Highway curves are rolled in the direction of the turn, add tolerance to compensate
--  const float MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
--  // Lower than ISO 11270 lateral jerk limit, which is 5.0 m/s^3
--  const float MAX_LATERAL_JERK = 3.0f + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^3
-+  const float MAX_LATERAL_ACCEL = LATERAL_ACCEL_NO_ROLL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~4.09 m/s^2
-+  // ISO 11270 lateral jerk limit with bank tolerance, matches opendbc/car/lateral.py MAX_LATERAL_JERK
-+  const float MAX_LATERAL_JERK = ISO_LATERAL_JERK + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~5.59 m/s^3
- 
-   const float fudged_speed = safety_max_float(vehicle_speed_ms(safety.vehicle_speed.min) - 1.0f, 1.0f);
-   const float curvature_factor = get_curvature_factor(fudged_speed, params);
-diff --git a/openpilot/selfdrive/controls/lib/accel_boost.py b/openpilot/selfdrive/controls/lib/accel_boost.py
-index 4782dc8..e63e81c 100644
---- a/openpilot/selfdrive/controls/lib/accel_boost.py
-+++ b/openpilot/selfdrive/controls/lib/accel_boost.py
-@@ -38,4 +38,31 @@ class AccelBoost:
-     self.bias_filter.update(bias * gate)  # come back slowly once it clears
- 
-     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
--    return output_a_target_e2e + gas_boost + self.bias_filter.x
-+    boosted = output_a_target_e2e + gas_boost + self.bias_filter.x
-+
-+    # xnor: Gentle stalk follow-distance nudge behind a steady moving lead on a straight road.
-+    # Never bypass e2e with ACCEL_MAX, never override UI personality, and never nudge when
-+    # approaching a curve, slower lead, stop, or any e2e braking (< -0.25 m/s^2).
-+    cs = sm['carState']
-+    follow_s = int(getattr(cs, 'followDistanceS', 255))
-+    if 0 <= follow_s <= 3 and curve_offset == 0.0 and -0.25 <= output_a_target_e2e <= 0.25:
-+      has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
-+      lead = sm['radarState'].leadOne if has_radar else None
-+      model = sm['modelV2']
-+      e2e_stop = bool(model.action.shouldStop)
-+      if (lead is not None and bool(lead.present) and not e2e_stop and
-+          float(lead.vLead) > 5.0 and float(lead.vLead) >= float(cs.vEgo) - 1.5):
-+        t_follow = 0.7 + float(follow_s) * 0.2
-+        desired_d = float(cs.vEgo) * t_follow + 6.0
-+        d_rel = float(lead.dRel)
-+        if desired_d + 2.0 < d_rel < float(cs.vEgo) * 2.5 + 15.0:
-+          # Suppress nudge if any curve (> 1.2 m/s^2 lateral accel) appears in the next 5 s
-+          curve_ahead = any(
-+            t < 5.0 and abs(v * yr) >= 1.2
-+            for t, v, yr in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False)
-+          )
-+          if not curve_ahead:
-+            gap_nudge = float(np.interp(follow_s, [0, 3], [0.25, 0.08]))
-+            return boosted + gap_nudge
-+
-+    return boosted
-diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
-index c350cff..3761fae 100644
---- a/openpilot/selfdrive/controls/lib/drive_helpers.py
-+++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
-@@ -10,7 +10,8 @@ MIN_STABLE_DELAY = 0.3
- 
- # EU guidelines
- MAX_LATERAL_JERK = 5.0  # m/s^3
--MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
-+# xnor: restored 0.11.2 limit, must match opendbc car/lateral.py and safety/lateral.h LATERAL_ACCEL_NO_ROLL
-+MAX_LATERAL_ACCEL_NO_ROLL = 3.5  # m/s^2
- 
- 
- def should_stop(v_ego: float, a_target: float) -> bool:
-@@ -27,6 +28,11 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
- def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
-   # This function respects ISO lateral jerk and acceleration limits + a max curvature
-   v_ego = max(v_ego, MIN_SPEED)
-+  # xnor: smooth high-frequency vision curvature jitter below ~18 mph (8 m/s) without adding road-speed lag
-+  if v_ego < 8.0:
-+    low_speed_tau = float(np.interp(v_ego, [1.0, 4.0, 8.0], [0.22, 0.14, 0.0]))
-+    if low_speed_tau > 0.0:
-+      new_curvature = smooth_value(new_curvature, prev_curvature, low_speed_tau, dt=DT_CTRL)
-   max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
-   new_curvature = np.clip(new_curvature,
-                           prev_curvature - max_curvature_rate * DT_CTRL,
-diff --git a/opendbc_repo/opendbc/safety/longitudinal.h b/opendbc_repo/opendbc/safety/longitudinal.h
-index c812054..addad5f 100644
---- a/opendbc_repo/opendbc/safety/longitudinal.h
-+++ b/opendbc_repo/opendbc/safety/longitudinal.h
-@@ -4,7 +4,7 @@
- #include "opendbc/safety/declarations.h"
- 
- bool get_longitudinal_allowed(void) {
--  return safety.controls_allowed && !safety.gas_pressed_prev;
-+  return safety.controls_allowed && !safety.gas_pressed_prev && !safety.tl.brake_lateral_only;
- }
- 
- // Safety checks for longitudinal actuation
