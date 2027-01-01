@@ -4312,10 +4312,10 @@
 +
 +  # Legacy Model S/X steering parity with the proven 0.11.1 XNOR tree.
 +  # Keep userspace on the same VM lateral-accel/jerk envelope as panda safety.
-+  # xnor: low-speed cap raised 5 -> 7 deg/frame for tight low-speed turns (EPAS faults at 12).
++  # xnor: low-speed cap raised 5 -> 8 deg/frame for tight low-speed bends (EPAS faults at 12).
 +  LEGACY_ANGLE_LIMITS: AngleSteeringLimitsVM = AngleSteeringLimitsVM(
 +    360,
-+    MAX_ANGLE_RATE=7,
++    MAX_ANGLE_RATE=8,
 +  )
 +
 +  CURVE_ASSIST_ANGLE_BP = [0.0, 4.0, 10.0, 18.0]

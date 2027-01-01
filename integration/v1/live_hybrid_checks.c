@@ -140,8 +140,8 @@ static void test_hybrid_steering_and_hold(void) {
   SAFETY_SET(vehicle_speed.min, 10000);
   SAFETY_SET(vehicle_speed.max, 10000);
 
-  // Excessive step (+5.0 deg > VM limit at 10 m/s) must be rejected by safety
-  CANPacket_t bad_st = make_steer(0U, 50, 1U, 1U);
+  // Excessive step (+7.0 deg > boosted VM limit of ~5.0 deg/frame at 10 m/s) must be rejected by safety
+  CANPacket_t bad_st = make_steer(0U, 70, 1U, 1U);
   assert(!safety_tx_hook(&bad_st));
   assert(safety.tl.hud[3].valid == 0U);
 
@@ -187,49 +187,69 @@ static void test_hybrid_steering_and_hold(void) {
 }
 
 static void test_v0112_steering_envelope(void) {
-  // Verify live Hybrid steering envelope (4.0 m/s^2 accel + roll, 5.0 m/s^3 jerk + roll)
-  // in non-Hybrid mode at 15 m/s (fudged_speed = 14 m/s):
-  // stock 1.0 caps at ~1.1 deg/frame and ~51.8 deg; live allows ~1.61 deg/frame and ~66.2 deg.
-  // Also verify ESP_B (0x155) speed decode uses bytes 5..6 big-endian and ignores data[4] checksum.
+  // 1) Highway speed (20 m/s -> fudged_speed = 19 m/s): 4.0 m/s^2 (+roll) & 5.0 m/s^3 (+roll)
+  //    caps at ~0.95 deg/frame and ~38.95 deg. Also verify ESP_B (0x155) ignores data[4] checksum.
   assert(set_safety_hooks(SAFETY_TESLA_LEGACY, 1U | 16U) == 0);
   timer_cnt = 100000U;
   SAFETY_SET(controls_allowed, true);
-  // 54.00 kph = 15.0 m/s -> raw_kph = 5400 = 0x1518 (data[5]=0x15, data[6]=0x18); put 0xFF in data[4] checksum
-  CANPacket_t esp_b = {.addr = 0x155U, .bus = 0U, .data_len_code = 8, .data = {[4] = 0xFFU, [5] = 0x15U, [6] = 0x18U}};
+  // 72.00 kph = 20.0 m/s -> raw_kph = 7200 = 0x1c20 (data[5]=0x1c, data[6]=0x20); put 0xFF in data[4] checksum
+  CANPacket_t esp_hi = {.addr = 0x155U, .bus = 0U, .data_len_code = 8, .data = {[4] = 0xFFU, [5] = 0x1CU, [6] = 0x20U}};
   for (int i = 0; i < 6; i++) {
     timer_cnt += 20000U;
-    assert(safety_rx_hook(&esp_b));
+    assert(safety_rx_hook(&esp_hi));
   }
-  assert(safety.vehicle_speed.min == 15000 && safety.vehicle_speed.max == 15000);
+  assert(safety.vehicle_speed.min == 20000 && safety.vehicle_speed.max == 20000);
   check_sync();
 
-  // +1.4 deg step (exceeds 1.0's 3.59 m/s^3 cap, within live 5.59 m/s^3 cap) -> allowed
-  int angle = 14;
-  CANPacket_t step_ok = make_steer(0U, angle, 1U, 1U);
-  assert(safety_tx_hook(&step_ok));
-  check_sync();
-
-  // Ramp smoothly to +62.0 deg (exceeds 3.5 m/s^2 cap of ~59.0 deg, within 4.0 m/s^2 cap of ~66.2 deg) -> allowed
-  for (uint8_t c = 2U; angle < 620; c = (uint8_t)((c + 1U) & 0x0FU)) {
+  // Ramp smoothly to +36.0 deg in +0.8 deg steps -> allowed
+  int angle = 0;
+  for (uint8_t c = 1U; angle < 360; c = (uint8_t)((c + 1U) & 0x0FU)) {
     timer_cnt += 20000U;
-    angle = (angle + 14 > 620) ? 620 : (angle + 14);
+    angle = (angle + 8 > 360) ? 360 : (angle + 8);
     CANPacket_t ramp = make_steer(0U, angle, 1U, c);
     assert(safety_tx_hook(&ramp));
   }
   check_sync();
 
-  // Step past 4.0 m/s^2's ~66.2 deg accel cap (+67.5 deg) -> rejected
+  // Step past highway ~38.95 deg accel cap (+40.0 deg) -> rejected
   timer_cnt += 20000U;
-  CANPacket_t over_accel = make_steer(0U, 675, 1U, 3U);
-  assert(!safety_tx_hook(&over_accel));
+  CANPacket_t over_hi_accel = make_steer(0U, 400, 1U, 3U);
+  assert(!safety_tx_hook(&over_hi_accel));
   check_sync();
 
-  // Excessive jerk step (+2.2 deg from 0 after reset) -> rejected
+  // Excessive highway jerk step (+1.5 deg from 0 after reset) -> rejected
   timer_cnt += 20000U;
-  CANPacket_t over_jerk = make_steer(0U, 22, 1U, 4U);
-  assert(!safety_tx_hook(&over_jerk));
+  CANPacket_t over_hi_jerk = make_steer(0U, 15, 1U, 4U);
+  assert(!safety_tx_hook(&over_hi_jerk));
   check_sync();
-  puts("Live steering envelope (4.0 m/s^2 accel, 5.0 m/s^3 jerk) and ESP_B speed decode passed");
+
+  // 2) Low-speed urban bend (8 m/s -> fudged_speed = 7 m/s): boosted 5.5 m/s^2 (+roll) & 7.0 m/s^3 (+roll)
+  //    caps at ~8.10 deg/frame and ~324.9 deg (vs old ~244.8 deg at 4.0 m/s^2).
+  // 28.80 kph = 8.0 m/s -> raw_kph = 2880 = 0x0b40 (data[5]=0x0b, data[6]=0x40)
+  CANPacket_t esp_lo = {.addr = 0x155U, .bus = 0U, .data_len_code = 8, .data = {[4] = 0xAAU, [5] = 0x0BU, [6] = 0x40U}};
+  for (int i = 0; i < 6; i++) {
+    timer_cnt += 20000U;
+    assert(safety_rx_hook(&esp_lo));
+  }
+  assert(safety.vehicle_speed.min == 8000 && safety.vehicle_speed.max == 8000);
+  check_sync();
+
+  // Ramp smoothly to +300.0 deg in +7.5 deg steps -> allowed
+  angle = 0;
+  for (uint8_t c = 5U; angle < 3000; c = (uint8_t)((c + 1U) & 0x0FU)) {
+    timer_cnt += 20000U;
+    angle = (angle + 75 > 3000) ? 3000 : (angle + 75);
+    CANPacket_t ramp = make_steer(0U, angle, 1U, c);
+    assert(safety_tx_hook(&ramp));
+  }
+  check_sync();
+
+  // Step past low-speed ~324.9 deg accel cap (+330.0 deg) -> rejected
+  timer_cnt += 20000U;
+  CANPacket_t over_lo_accel = make_steer(0U, 3300, 1U, 9U);
+  assert(!safety_tx_hook(&over_lo_accel));
+  check_sync();
+  puts("Live steering envelope (5.5->4.0 m/s^2 accel, 7.0->5.0 m/s^3 jerk) and ESP_B speed decode passed");
 }
 
 static void test_hybrid_brake_lateral_only(void) {

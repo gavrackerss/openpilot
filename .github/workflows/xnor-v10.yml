@@ -144,16 +144,19 @@ jobs:
           assert "MAX_LATERAL_ACCEL_NO_ROLL = 4.0" in dh
           assert "low_speed_tau" in dh
           assert "max_low_speed_curv_rate" in dh
+          assert "max_curv_accel" in dh
           ab = (live / "openpilot/selfdrive/controls/lib/accel_boost.py").read_text()
           assert "followDistanceS" in ab
           lat_py = (live / "opendbc_repo/opendbc/car/lateral.py").read_text()
           assert "LATERAL_ACCEL_NO_ROLL = ISO_LATERAL_ACCEL + 1.0" in lat_py
+          assert "_xnor_low_speed_blend" in lat_py
           assert "MAX_LATERAL_JERK = ISO_LATERAL_JERK + (ACCELERATION_DUE_TO_GRAVITY * AVERAGE_ROAD_ROLL)" in lat_py
           assert 'getattr(limits, "LEGACY_ANGLE_LIMITS", limits.ANGLE_LIMITS)' in lat_py
           lat_h = (live / "opendbc_repo/opendbc/safety/lateral.h").read_text()
-          assert len(re.findall(r"MAX_LATERAL_ACCEL\s*=\s*LATERAL_ACCEL_NO_ROLL\s*\+\s*\(EARTH_G\s*\*\s*AVERAGE_ROAD_ROLL\)", lat_h)) == 2
-          assert len(re.findall(r"MAX_LATERAL_JERK\s*=\s*ISO_LATERAL_JERK\s*\+\s*\(EARTH_G\s*\*\s*AVERAGE_ROAD_ROLL\)", lat_h)) == 2
-          print("Verified 3-layer 4.0 m/s^2 steering envelope, rate-matched low-speed smoothing, brake-lateral-only, and follow-distance overlay")
+          assert "xnor_low_speed_blend" in lat_h
+          assert len(re.findall(r"MAX_LATERAL_ACCEL\s*=\s*LATERAL_ACCEL_NO_ROLL\s*\+\s*\(1\.5f\s*\*\s*low_speed_t\)", lat_h)) == 2
+          assert len(re.findall(r"MAX_LATERAL_JERK\s*=\s*ISO_LATERAL_JERK\s*\+\s*\(2\.0f\s*\*\s*low_speed_t\)", lat_h)) == 2
+          print("Verified 3-layer 5.5->4.0 m/s^2 steering envelope, 20Hz->100Hz smoother, brake-lateral-only, and follow-distance overlay")
           PY
           cc -I"$live/opendbc_repo" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=undefined -fno-sanitize-recover=undefined integration/v1/live_hybrid_checks.c -lm -o "$RUNNER_TEMP/live_hybrid_checks"
           "$RUNNER_TEMP/live_hybrid_checks"
