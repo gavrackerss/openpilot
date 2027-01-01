@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2131 @@
+@@ -1,81 +1,2144 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -1060,6 +1060,19 @@
 +    delta = target - measured
 +    if delta * torque >= 0.:
 +      return target
++    if self._steer_handover is not None:
++      # Model S EPAS reports 1.5-2.7 Nm opposing torsion-bar inertia during rapid
++      # low-speed motor-driven turns even with hands_on_level == 0. Never attenuate
++      # steering with hands off, and keep >= 55% authority under a light resting hand.
++      hands = int(getattr(CS, "hands_on_level", 0))
++      if hands <= 0:
++        return target
++      abs_t = abs(float(torque))
++      if hands == 1:
++        scale = float(np.interp(abs_t, [0.6, 2.5], [1.0, 0.55]))
++      else:
++        scale = float(np.interp(abs_t, [0.5, 1.8], [1.0, 0.0]))
++      return measured + delta * scale
 +    return measured + delta * max(0., 1. - abs(torque) / STEER_THRESHOLD)
 +
 +  def _lane_positioned_target_angle(self, desired_angle_deg: float, current_angle_deg: float, v_ego: float) -> float:
