@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2144 @@
+@@ -1,81 +1,2149 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -206,10 +206,10 @@
 +
 +  QUIET_TORQUE = 1.0      # Nm: hands considered quiet below this torque
 +  QUIET_FRAMES = 30       # 0.30 s @ 100 Hz before engage or resume
-+  PUSH_TORQUE = 2.5       # Nm: firm short push yields quickly
-+  PUSH_FRAMES = 20        # 0.20 s @ 100 Hz
-+  STEADY_TORQUE = 1.5     # Nm: sustained steering push yields cleanly
-+  STEADY_FRAMES = 60      # 0.60 s @ 100 Hz
++  PUSH_TORQUE = 2.5       # Nm: firm short push yields quickly (requires hands_on_level >= 2)
++  PUSH_FRAMES = 15        # 0.15 s @ 100 Hz
++  STEADY_TORQUE = 1.5     # Nm: sustained steering push yields cleanly (requires hands_on_level >= 2)
++  STEADY_FRAMES = 40      # 0.40 s @ 100 Hz
 +  EASE_FRAMES = 100       # 1.00 s @ 100 Hz cubic smoothstep ramp
 +  EASE_START = 0.05       # 5% initial rate share -> 100%
 +
@@ -266,8 +266,13 @@
 +      self._enter_waiting()
 +      return False, 0.0
 +
-+    self._push = (self._push + 1) if abs_t >= self.PUSH_TORQUE else 0
-+    self._steady = (self._steady + 1) if abs_t >= self.STEADY_TORQUE else 0
++    # Fast motor-driven low-speed cornering generates 1.5-2.7 Nm of torsion-bar
++    # wheel inertia even with hands completely off (hands_on_level == 0). Gate
++    # push/steady yields on EPAS-confirmed firm hands (>= 2) so inertia never
++    # causes mid-corner steering dropouts.
++    firm_hands = hands_on_level >= 2
++    self._push = (self._push + 1) if (firm_hands and abs_t >= self.PUSH_TORQUE) else 0
++    self._steady = (self._steady + 1) if (firm_hands and abs_t >= self.STEADY_TORQUE) else 0
 +    if self._push >= self.PUSH_FRAMES or self._steady >= self.STEADY_FRAMES:
 +      self._enter_waiting()
 +      return False, 0.0
