@@ -4741,7 +4741,7 @@
  from numbers import Number
  
  from openpilot.cereal import log
-@@ -29,6 +30,77 @@
+@@ -29,6 +30,89 @@
  ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
  
  
@@ -4773,8 +4773,20 @@
 +    in_sign = -1.0 if turn_left else 1.0
 +    out_sign = -in_sign
 +
++    # On tight low-speed UK curves, laneLineProbs often drops to 0.05..0.25 even while the
++    # predicted lane-line pair remains smooth and physically accurate (width 2.6..5.0 m).
++    pair_ok = False
++    p_in = float(probs[in_lane_idx])
++    p_out = float(probs[out_lane_idx])
++    if p_in >= 0.05 and p_out >= 0.05 and len(lanes[in_lane_idx].y) > 0 and len(lanes[out_lane_idx].y) > 0:
++      d_in_lane = in_sign * float(lanes[in_lane_idx].y[0])
++      d_out_lane = out_sign * float(lanes[out_lane_idx].y[0])
++      if math.isfinite(d_in_lane) and math.isfinite(d_out_lane):
++        lane_width = d_in_lane + d_out_lane
++        pair_ok = 2.6 <= lane_width <= 5.0
++
 +    inside_candidates = []
-+    if float(probs[in_lane_idx]) >= 0.35 and len(lanes[in_lane_idx].y) > 0:
++    if (p_in >= 0.35 or pair_ok) and len(lanes[in_lane_idx].y) > 0:
 +      d = in_sign * float(lanes[in_lane_idx].y[0])
 +      if math.isfinite(d):
 +        inside_candidates.append(d)
@@ -4787,7 +4799,7 @@
 +    inside_dist = min(inside_candidates)
 +
 +    outside_candidates = []
-+    if float(probs[out_lane_idx]) >= 0.35 and len(lanes[out_lane_idx].y) > 0:
++    if (p_out >= 0.35 or pair_ok) and len(lanes[out_lane_idx].y) > 0:
 +      d = out_sign * float(lanes[out_lane_idx].y[0])
 +      if math.isfinite(d):
 +        outside_candidates.append(d)
@@ -4801,25 +4813,25 @@
 +  except Exception:
 +    return curv
 +
-+  # Model S half-width ~0.98 m + 0.22 m margin + rear-axle off-tracking (0.5 * L^2 * |curv|, up to 0.25 m)
-+  target_inside = 1.20 + min(0.25, 0.5 * (wheelbase ** 2) * abs_c)
-+  if inside_dist >= target_inside or outside_dist <= 1.55:
++  # Model S half-width ~0.98 m + 0.37 m margin + rear-axle off-tracking (0.5 * L^2 * |curv|, up to 0.25 m)
++  target_inside = 1.35 + min(0.25, 0.5 * (wheelbase ** 2) * abs_c)
++  if inside_dist >= target_inside or outside_dist <= 1.60:
 +    return curv
 +
 +  intrusion = max(0.0, min(1.0, (target_inside - inside_dist) / 0.55))
-+  outside_room = max(0.0, min(1.0, (outside_dist - 1.55) / 0.65))
++  outside_room = max(0.0, min(1.0, (outside_dist - 1.60) / 0.60))
 +  curv_weight = max(0.0, min(1.0, (abs_c - 0.008) / 0.010))
 +  speed_weight = 1.0 if v_ego <= 12.0 else max(0.0, min(1.0, (16.0 - v_ego) / 4.0))
 +
-+  # Attenuate inward curvature by up to 45% (scale >= 0.55), never reversing direction
-+  scale = 1.0 - 0.45 * intrusion * outside_room * curv_weight * speed_weight
++  # Attenuate inward curvature by up to 55% (scale >= 0.45), never reversing direction
++  scale = 1.0 - 0.55 * intrusion * outside_room * curv_weight * speed_weight
 +  return curv * scale
 +
 +
  class Controls:
    def __init__(self) -> None:
      self.params = Params()
-@@ -51,6 +123,14 @@
+@@ -51,6 +135,14 @@
      self.calibrated_pose: Pose | None = None
  
      self.LoC = LongControl(self.CP)
@@ -4834,7 +4846,7 @@
      self.VM = VehicleModel(self.CP)
      self.LaC: LatControl
      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-@@ -99,7 +179,95 @@
+@@ -99,7 +191,95 @@
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
@@ -4931,7 +4943,7 @@
  
      actuators = CC.actuators
      actuators.longControlState = self.LoC.long_control_state
-@@ -124,6 +292,8 @@
+@@ -124,6 +304,8 @@
        new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
      else:
        new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature

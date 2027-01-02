@@ -71,27 +71,38 @@ def _model(lane_l=-1.8, lane_r=1.8, p_l=0.9, p_r=0.9, edge_l=-4.0, edge_r=4.0, s
 c1 = _guard(-0.0308, 8.6, _model(lane_l=-1.14, lane_r=2.76, edge_l=-4.56, edge_r=6.65))
 c2 = _guard(-0.0347, 8.0, _model(lane_l=-0.96, lane_r=2.67, edge_l=-4.55, edge_r=7.20))
 c3 = _guard(-0.0370, 7.6, _model(lane_l=-0.76, lane_r=2.63, edge_l=-5.23, edge_r=6.45))
-assert -0.0308 < c1 < -0.0308 * 0.55 and c1 < 0.0
-assert -0.0347 < c2 < -0.0347 * 0.55 and (c2 / -0.0347) < (c1 / -0.0308)
-assert abs((c3 / -0.0370) - 0.55) < 1e-6  # full 45% softening, never reverses direction
+assert -0.0308 < c1 < -0.0308 * 0.45 and c1 < 0.0
+assert -0.0347 < c2 < -0.0347 * 0.45 and (c2 / -0.0347) < (c1 / -0.0308)
+assert abs((c3 / -0.0370) - 0.45) < 1e-6  # full 55% softening, never reverses direction
 
-# 2) Symmetric right bend cutting inside right lane with spare left room
-cr = _guard(+0.035, 7.5, _model(lane_l=-2.50, lane_r=+0.80, edge_l=-5.0, edge_r=+4.5))
-assert 0.035 * 0.55 <= cr < 0.035 * 0.70
+# 2) Exact 00000647--4 right bend with low laneLineProbs (0.05..0.22) & high roadEdgeStds (1.6..3.5)
+r1 = _guard(+0.0206, 8.7, _model(lane_l=-2.28, lane_r=+1.17, p_l=0.11, p_r=0.05, edge_l=-6.29, edge_r=+1.85, std_l=1.10, std_r=0.88))
+r2 = _guard(+0.0297, 7.5, _model(lane_l=-2.23, lane_r=+1.11, p_l=0.24, p_r=0.14, edge_l=-6.60, edge_r=+2.83, std_l=1.40, std_r=2.47))
+r3 = _guard(+0.0247, 6.6, _model(lane_l=-2.52, lane_r=+0.91, p_l=0.15, p_r=0.17, edge_l=-7.48, edge_r=+2.80, std_l=2.16, std_r=3.52))
+r4 = _guard(+0.0203, 6.1, _model(lane_l=-2.49, lane_r=+0.83, p_l=0.17, p_r=0.22, edge_l=-6.28, edge_r=+2.05, std_l=1.12, std_r=1.55))
+assert 0.0206 * 0.45 < r1 < 0.0206 * 0.80
+assert 0.0297 * 0.45 < r2 < 0.0297 * 0.70
+assert 0.45 <= (r3 / +0.0247) < 0.46
+assert abs((r4 / +0.0203) - 0.45) < 1e-6
 
-# 3) Narrow UK lane: must NOT soften into tight outside lane
-assert _guard(-0.035, 7.5, _model(lane_l=-1.05, lane_r=+1.45, edge_l=-1.5, edge_r=+2.0)) == -0.035
-assert _guard(+0.035, 7.5, _model(lane_l=-1.45, lane_r=+1.05, edge_l=-2.0, edge_r=+1.5)) == +0.035
+# 3) Unmarked junction interior (probs < 0.05) & implausible low-prob lane width must stay untouched
+assert _guard(+0.0217, 5.1, _model(lane_l=-2.35, lane_r=+1.03, p_l=0.02, p_r=0.03, edge_l=-5.15, edge_r=+3.37, std_l=1.89, std_r=2.32)) == +0.0217
+assert _guard(+0.0250, 7.5, _model(lane_l=-0.90, lane_r=+0.90, p_l=0.10, p_r=0.10, edge_l=-5.0, edge_r=+5.0, std_l=2.0, std_r=2.0)) == +0.0250
+assert _guard(+0.0250, 7.5, _model(lane_l=-5.00, lane_r=+0.90, p_l=0.10, p_r=0.10, edge_l=-6.0, edge_r=+5.0, std_l=2.0, std_r=2.0)) == +0.0250
 
-# 4) Unmarked kerb-only corner (no lane lines): softens only when both road edges are confident
+# 4) Narrow UK lane: must NOT soften into tight outside lane
+assert _guard(-0.035, 7.5, _model(lane_l=-1.05, lane_r=+1.55, edge_l=-1.5, edge_r=+2.0)) == -0.035
+assert _guard(+0.035, 7.5, _model(lane_l=-1.55, lane_r=+1.05, edge_l=-2.0, edge_r=+1.5)) == +0.035
+
+# 5) Unmarked kerb-only corner (no lane lines): softens only when both road edges are confident
 cu = _guard(-0.035, 7.5, _model(p_l=0.0, p_r=0.0, edge_l=-0.85, edge_r=+3.50, std_l=0.5, std_r=0.5))
-assert -0.035 < cu < -0.035 * 0.55
+assert abs((cu / -0.035) - 0.45) < 1e-6
 assert _guard(-0.035, 7.5, _model(p_l=0.0, p_r=0.0, edge_l=-0.85, edge_r=+3.50, std_l=0.5, std_r=2.0)) == -0.035
 
-# 5) Speed fade-out, gentle curve, active lane change, standstill, and NaN pass-through
+# 6) Speed fade-out, gentle curve, active lane change, standstill, and NaN pass-through
 assert _guard(-0.035, 18.0, _model(lane_l=-0.75, lane_r=+2.60)) == -0.035
 c_mid = _guard(-0.035, 14.0, _model(lane_l=-0.75, lane_r=+2.60))
-assert abs((c_mid / -0.035) - (1.0 - 0.45 * 0.5)) < 1e-6
+assert abs((c_mid / -0.035) - (1.0 - 0.55 * 0.5)) < 1e-6
 assert _guard(-0.005, 8.0, _model(lane_l=-0.75, lane_r=+2.60)) == -0.005
 assert _guard(-0.035, 8.0, _model(lane_l=-0.75, lane_r=+2.60, lcs='starting')) == -0.035
 assert _guard(-0.035, 0.5, _model(lane_l=-0.75, lane_r=+2.60)) == -0.035
