@@ -4741,30 +4741,31 @@
  from numbers import Number
  
  from openpilot.cereal import log
-@@ -29,6 +30,89 @@
+@@ -29,6 +30,97 @@
  ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
  
  
-+def _xnor_inside_apex_guard(curv: float, v_ego: float, model_v2, wheelbase: float = 2.96) -> float:
-+  """Soften low-speed inside-corner cutting when close to the inside lane/kerb with spare outside room.
++def _xnor_inside_apex_scale(curv: float, v_ego: float, model_v2, wheelbase: float = 2.96) -> float:
++  """Compute continuous inward curvature scale in [0.45, 1.0] to prevent low-speed kerb cutting.
 +
-+  Never reverses steering direction, never pushes toward a tight outside boundary (oncoming lane / far kerb),
-+  and fades smoothly to zero above 12->16 m/s (27->36 mph) and during lane changes.
++  Uses both high-confidence lane/edge readings and a smooth width+probability-weighted lane-pair
++  channel (no binary probability cliffs), never reverses steering direction, never pushes toward
++  a tight outside boundary (outside_dist <= 1.60 m), and fades smoothly to 1.0 above 12->16 m/s.
 +  """
 +  if not (math.isfinite(curv) and math.isfinite(v_ego)):
-+    return curv
++    return 1.0
 +  abs_c = abs(curv)
 +  if abs_c <= 0.008 or v_ego < 1.5 or v_ego >= 16.0:
-+    return curv
++    return 1.0
 +  try:
 +    if model_v2.meta.laneChangeState != LaneChangeState.off:
-+      return curv
++      return 1.0
 +    lanes = model_v2.laneLines
 +    probs = model_v2.laneLineProbs
 +    edges = model_v2.roadEdges
 +    edge_stds = model_v2.roadEdgeStds
 +    if len(lanes) < 3 or len(probs) < 3 or len(edges) < 2 or len(edge_stds) < 2:
-+      return curv
++      return 1.0
 +
 +    # ModelV2 convention: curv < 0 turns LEFT (inside = left, y < 0); curv > 0 turns RIGHT (inside = right, y > 0)
 +    turn_left = curv < 0.0
@@ -4773,65 +4774,79 @@
 +    in_sign = -1.0 if turn_left else 1.0
 +    out_sign = -in_sign
 +
-+    # On tight low-speed UK curves, laneLineProbs often drops to 0.05..0.25 even while the
-+    # predicted lane-line pair remains smooth and physically accurate (width 2.6..5.0 m).
-+    pair_ok = False
 +    p_in = float(probs[in_lane_idx])
 +    p_out = float(probs[out_lane_idx])
-+    if p_in >= 0.05 and p_out >= 0.05 and len(lanes[in_lane_idx].y) > 0 and len(lanes[out_lane_idx].y) > 0:
-+      d_in_lane = in_sign * float(lanes[in_lane_idx].y[0])
-+      d_out_lane = out_sign * float(lanes[out_lane_idx].y[0])
-+      if math.isfinite(d_in_lane) and math.isfinite(d_out_lane):
-+        lane_width = d_in_lane + d_out_lane
-+        pair_ok = 2.6 <= lane_width <= 5.0
-+
-+    inside_candidates = []
-+    if (p_in >= 0.35 or pair_ok) and len(lanes[in_lane_idx].y) > 0:
-+      d = in_sign * float(lanes[in_lane_idx].y[0])
-+      if math.isfinite(d):
-+        inside_candidates.append(d)
-+    if float(edge_stds[in_edge_idx]) <= 1.5 and len(edges[in_edge_idx].y) > 0:
-+      d = in_sign * float(edges[in_edge_idx].y[0])
-+      if math.isfinite(d):
-+        inside_candidates.append(d)
-+    if not inside_candidates:
-+      return curv
-+    inside_dist = min(inside_candidates)
-+
-+    outside_candidates = []
-+    if (p_out >= 0.35 or pair_ok) and len(lanes[out_lane_idx].y) > 0:
-+      d = out_sign * float(lanes[out_lane_idx].y[0])
-+      if math.isfinite(d):
-+        outside_candidates.append(d)
-+    if float(edge_stds[out_edge_idx]) <= 1.5 and len(edges[out_edge_idx].y) > 0:
-+      d = out_sign * float(edges[out_edge_idx].y[0])
-+      if math.isfinite(d):
-+        outside_candidates.append(d)
-+    if not outside_candidates:
-+      return curv
-+    outside_dist = min(outside_candidates)
++    d_in_lane = (in_sign * float(lanes[in_lane_idx].y[0])) if len(lanes[in_lane_idx].y) > 0 else math.nan
++    d_out_lane = (out_sign * float(lanes[out_lane_idx].y[0])) if len(lanes[out_lane_idx].y) > 0 else math.nan
++    d_in_edge = (in_sign * float(edges[in_edge_idx].y[0])) if (float(edge_stds[in_edge_idx]) <= 1.5 and len(edges[in_edge_idx].y) > 0) else math.nan
++    d_out_edge = (out_sign * float(edges[out_edge_idx].y[0])) if (float(edge_stds[out_edge_idx]) <= 1.5 and len(edges[out_edge_idx].y) > 0) else math.nan
 +  except Exception:
-+    return curv
++    return 1.0
 +
 +  # Model S half-width ~0.98 m + 0.37 m margin + rear-axle off-tracking (0.5 * L^2 * |curv|, up to 0.25 m)
 +  target_inside = 1.35 + min(0.25, 0.5 * (wheelbase ** 2) * abs_c)
-+  if inside_dist >= target_inside or outside_dist <= 1.60:
-+    return curv
-+
-+  intrusion = max(0.0, min(1.0, (target_inside - inside_dist) / 0.55))
-+  outside_room = max(0.0, min(1.0, (outside_dist - 1.60) / 0.60))
 +  curv_weight = max(0.0, min(1.0, (abs_c - 0.008) / 0.010))
 +  speed_weight = 1.0 if v_ego <= 12.0 else max(0.0, min(1.0, (16.0 - v_ego) / 4.0))
 +
-+  # Attenuate inward curvature by up to 55% (scale >= 0.45), never reversing direction
-+  scale = 1.0 - 0.55 * intrusion * outside_room * curv_weight * speed_weight
-+  return curv * scale
++  def _eval_scale(in_dist: float, out_dist: float, conf: float) -> float:
++    if conf <= 0.0 or in_dist >= target_inside or out_dist <= 1.60:
++      return 1.0
++    intrusion = max(0.0, min(1.0, (target_inside - in_dist) / 0.55))
++    outside_room = max(0.0, min(1.0, (out_dist - 1.60) / 0.60))
++    return 1.0 - 0.55 * conf * intrusion * outside_room * curv_weight * speed_weight
++
++  best_scale = 1.0
++
++  # Channel A: high-confidence lane lines (prob >= 0.35) and confident road edges (std <= 1.5)
++  hc_in = [d for d in (d_in_lane if p_in >= 0.35 else math.nan, d_in_edge) if math.isfinite(d)]
++  hc_out = [d for d in (d_out_lane if p_out >= 0.35 else math.nan, d_out_edge) if math.isfinite(d)]
++  if hc_in and hc_out:
++    best_scale = min(best_scale, _eval_scale(min(hc_in), min(hc_out), 1.0))
++
++  # Channel B: continuous low-prob lane pair gated smoothly on physical lane width (2.4..5.3 m)
++  # and combined probability (0.03..0.09) so tight UK bends never chatter or snap off.
++  if math.isfinite(d_in_lane) and math.isfinite(d_out_lane) and p_in >= 0.01 and p_out >= 0.01:
++    lane_width = d_in_lane + d_out_lane
++    w_lo = max(0.0, min(1.0, (lane_width - 2.4) / 0.2))
++    w_hi = max(0.0, min(1.0, (5.3 - lane_width) / 0.3))
++    prob_w = max(0.0, min(1.0, (p_in + p_out - 0.03) / 0.06))
++    pair_conf = w_lo * w_hi * prob_w
++    if pair_conf > 0.0:
++      in_d = min(d_in_lane, d_in_edge) if math.isfinite(d_in_edge) else d_in_lane
++      out_d = min(d_out_lane, d_out_edge) if math.isfinite(d_out_edge) else d_out_lane
++      best_scale = min(best_scale, _eval_scale(in_d, out_d, pair_conf))
++
++  return best_scale
++
++
++def _xnor_smooth_apex_scale(prev_scale: float, target_scale: float, dt: float = 0.01) -> float:
++  """Asymmetrically rate-limit apex guard scale: fast engage (-3.0/s), slow release (+0.35/s)."""
++  if not math.isfinite(target_scale):
++    target_scale = 1.0
++  target_scale = max(0.45, min(1.0, float(target_scale)))
++  prev_scale = max(0.45, min(1.0, float(prev_scale)))
++  if target_scale < prev_scale:
++    return max(target_scale, prev_scale - 3.0 * dt)
++  return min(target_scale, prev_scale + 0.35 * dt)
++
++
++def _xnor_inside_apex_guard(curv: float, v_ego: float, model_v2, wheelbase: float = 2.96) -> float:
++  if not math.isfinite(curv):
++    return curv
++  return curv * _xnor_inside_apex_scale(curv, v_ego, model_v2, wheelbase)
 +
 +
  class Controls:
    def __init__(self) -> None:
      self.params = Params()
-@@ -51,6 +135,14 @@
+@@ -46,11 +138,21 @@
+     self.steer_limited_by_safety = False
+     self.curvature = 0.0
+     self.desired_curvature = 0.0
++    self._xnor_apex_scale = 1.0
++    self._xnor_apex_sign = 0
+ 
+     self.pose_calibrator = PoseCalibrator()
      self.calibrated_pose: Pose | None = None
  
      self.LoC = LongControl(self.CP)
@@ -4846,7 +4861,7 @@
      self.VM = VehicleModel(self.CP)
      self.LaC: LatControl
      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-@@ -99,7 +191,95 @@
+@@ -99,7 +201,95 @@
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
@@ -4943,12 +4958,28 @@
  
      actuators = CC.actuators
      actuators.longControlState = self.LoC.long_control_state
-@@ -124,6 +304,8 @@
+@@ -111,6 +301,8 @@
+ 
+     if not CC.latActive:
+       self.LaC.reset()
++      self._xnor_apex_scale = 1.0
++      self._xnor_apex_sign = 0
+     if not CC.longActive:
+       self.LoC.reset()
+ 
+@@ -124,6 +316,15 @@
        new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
      else:
        new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
 +    if CC.latActive and self.CP.brand == 'tesla':
-+      new_desired_curvature = _xnor_inside_apex_guard(new_desired_curvature, CS.vEgo, model_v2, self.CP.wheelbase)
++      curv_sign = -1 if new_desired_curvature < -0.002 else (1 if new_desired_curvature > 0.002 else 0)
++      if curv_sign != 0 and self._xnor_apex_sign != 0 and curv_sign != self._xnor_apex_sign:
++        self._xnor_apex_scale = 1.0
++      if curv_sign != 0:
++        self._xnor_apex_sign = curv_sign
++      target_apex_scale = _xnor_inside_apex_scale(new_desired_curvature, CS.vEgo, model_v2, self.CP.wheelbase)
++      self._xnor_apex_scale = _xnor_smooth_apex_scale(self._xnor_apex_scale, target_apex_scale, DT_CTRL)
++      new_desired_curvature *= self._xnor_apex_scale
      self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
      lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
  
