@@ -218,45 +218,73 @@ print('Real V229 DBC encoders, all counters, incomplete or mismatched pairs and 
 
 ho = cc._SteerHandover()
 assert ho.update(False, 0.0) == (False, 0.0) and ho.state == ho.OFF
-# Busy hands at engage keep handover in WAITING until 30 quiet frames (< 1.0 Nm and hands_on_level < 2)
-assert ho.update(True, 1.2) == (False, 0.0) and ho.state == ho.WAITING
-assert ho.update(True, 0.2, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
-for _ in range(ho.QUIET_FRAMES - 1):
-  assert ho.update(True, 0.5, hands_on_level=1) == (False, 0.0)
-assert ho.update(True, 0.5, hands_on_level=1) == (True, ho.EASE_START) and ho.state == ho.EASING
-# Monotonic cubic smoothstep across EASE_FRAMES into STEERING
+# 1) Busy hands at engage keep handover in WAITING; truly letting go (< 0.3 Nm for 0.1 s) gives quick 0.7 s EASING with 7 deg RETURN_LEAD
+assert ho.update(True, 1.2, angle=20.0, wanted_angle=0.0) == (False, 0.0) and ho.state == ho.WAITING
+assert ho.update(True, 0.1, angle=20.0, wanted_angle=0.0, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
+for _ in range(ho.FREE_FRAMES - 1):
+  assert ho.update(True, 0.1, angle=20.0, wanted_angle=0.0, hands_on_level=0) == (False, 0.0)
+assert ho.update(True, 0.1, angle=20.0, wanted_angle=0.0, hands_on_level=0) == (True, ho.EASE_START)
+assert ho.state == ho.EASING and ho.lead == ho.RETURN_LEAD
+# Monotonic cubic smoothstep across TAKEOVER_EASE_FRAMES into STEERING (clearing lead)
 prev_share = ho.EASE_START
-for i in range(1, ho.EASE_FRAMES):
-  allowed, share = ho.update(True, 0.2)
-  assert allowed and prev_share < share < 1.0, (i, prev_share, share)
+for i in range(1, ho.TAKEOVER_EASE_FRAMES):
+  allowed, share = ho.update(True, 0.1, angle=10.0, wanted_angle=0.0, hands_on_level=0)
+  assert allowed and prev_share < share < 1.0 and ho.lead == ho.RETURN_LEAD, (i, prev_share, share)
   prev_share = share
-assert ho.update(True, 0.2) == (True, 1.0) and ho.state == ho.STEERING
-# High wheel-acceleration inertia with hands off (h=0) or resting (h=1) must NEVER yield steering
+assert ho.update(True, 0.1, angle=0.0, wanted_angle=0.0, hands_on_level=0) == (True, 1.0)
+assert ho.state == ho.STEERING and ho.lead is None
+
+# 2) High wheel-acceleration inertia with hands off (h=0) or resting (h=1) must NEVER yield steering
 for _ in range(100):
-  assert ho.update(True, -2.65, hands_on_level=0) == (True, 1.0) and ho.state == ho.STEERING
-  assert ho.update(True, -1.77, hands_on_level=1) == (True, 1.0) and ho.state == ho.STEERING
-# Sustained firm push (h=2, >= 1.5 Nm for 40 frames) yields cleanly to WAITING
+  assert ho.update(True, -2.65, angle=80.0, wanted_angle=150.0, hands_on_level=0) == (True, 1.0) and ho.state == ho.STEERING
+  assert ho.update(True, -1.77, angle=80.0, wanted_angle=150.0, hands_on_level=1) == (True, 1.0) and ho.state == ho.STEERING
+
+# 3) Helping push (same sign as wanted - angle >= 3 deg) does NOT trigger steady 1.5 Nm yield
+for _ in range(ho.STEADY_FRAMES + 10):
+  assert ho.update(True, 1.8, angle=10.0, wanted_angle=30.0, hands_on_level=2) == (True, 1.0) and ho.state == ho.STEERING
+
+# 4) Opposing sustained firm push (h=2, >= 1.5 Nm for 40 frames) yields cleanly to WAITING and doubles backoff
 for _ in range(ho.STEADY_FRAMES - 1):
-  assert ho.update(True, 1.6, hands_on_level=2) == (True, 1.0)
-assert ho.update(True, 1.6, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
-# Quiet hands -> EASING -> hard short firm push (h=2, >= 2.5 Nm for 15 frames) yields quickly
-for _ in range(ho.QUIET_FRAMES):
-  allowed, share = ho.update(True, 0.1, hands_on_level=0)
-assert allowed and ho.state == ho.EASING
+  assert ho.update(True, -1.6, angle=10.0, wanted_angle=30.0, hands_on_level=2) == (True, 1.0)
+assert ho.update(True, -1.6, angle=10.0, wanted_angle=30.0, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
+assert ho._pushed and ho._follow_time == 2.0
+
+# 5) WheelSwing: swinging wheel from left bend into right bend (> 10 deg/s) through 0 Nm is NOT letting go
+for k in range(35):
+  ang = 30.0 - k * 0.5  # -50 deg/s toward wanted=-15
+  assert ho.update(True, 0.1, angle=ang, wanted_angle=-15.0, hands_on_level=0) == (False, 0.0)
+  assert ho.state == ho.WAITING
+
+# 6) After a push, quiet hands (0.5 Nm, not free) start SOFT with lead=0 growing smoothly; resistance yields lead
+for _ in range(ho.QUIET_FRAMES - 1):
+  assert ho.update(True, 0.5, angle=0.0, wanted_angle=15.0, hands_on_level=1) == (False, 0.0)
+assert ho.update(True, 0.5, angle=0.0, wanted_angle=15.0, hands_on_level=1) == (True, 1.0)
+assert ho.state == ho.SOFT and ho.lead == 0.0
+for _ in range(50):
+  ho.update(True, 0.5, angle=0.0, wanted_angle=15.0, hands_on_level=1)
+lead_grown = ho.lead
+assert ho.state == ho.SOFT and lead_grown > 0.5
+# Resisting > 2.0 Nm above grip in SOFT yields lead smoothly without dropping
+ho.update(True, -3.0, angle=0.0, wanted_angle=15.0, hands_on_level=1)
+assert ho.state == ho.SOFT and ho.lead < lead_grown
+# Hard firm push (h=2, >= 2.5 Nm above grip for 15 frames) in SOFT returns to WAITING
 for _ in range(ho.PUSH_FRAMES - 1):
-  allowed, _ = ho.update(True, -2.6, hands_on_level=2)
+  allowed, _ = ho.update(True, -3.2, angle=0.0, wanted_angle=15.0, hands_on_level=2)
   assert allowed
-assert ho.update(True, -2.6, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
-# Hard override (hands_on_level >= 3) and NaN torque yield immediately
-for _ in range(ho.QUIET_FRAMES):
-  ho.update(True, 0.0, hands_on_level=0)
-assert ho.state == ho.EASING
-assert ho.update(True, 0.0, hands_on_level=3, hard_override=True) == (False, 0.0) and ho.state == ho.WAITING
-for _ in range(ho.QUIET_FRAMES):
-  ho.update(True, 0.0, hands_on_level=0)
+assert ho.update(True, -3.2, angle=0.0, wanted_angle=15.0, hands_on_level=2) == (False, 0.0) and ho.state == ho.WAITING
+
+# 7) Hard override (h=3), NaN torque fail-safe, and LineFollow hands-on soft start
+ho.reset()
+ho.update(True, 2.0, angle=20.0, wanted_angle=20.0, hands_on_level=2)  # OFF -> WAITING
+for _ in range(98):
+  assert ho.update(True, 2.0, angle=20.0, wanted_angle=20.0, hands_on_level=2) == (False, 0.0)
+assert ho.update(True, 2.0, angle=20.0, wanted_angle=20.0, hands_on_level=2) == (True, 1.0)
+assert ho.state == ho.SOFT and abs(ho._grip - 2.0) < 1e-6
+assert ho.update(True, 0.0, angle=20.0, wanted_angle=20.0, hands_on_level=3, hard_override=True) == (False, 0.0) and ho.state == ho.WAITING
 assert ho.update(True, math.nan) == (False, 0.0) and ho.state == ho.WAITING
 assert ho.update(False, 0.0) == (False, 0.0) and ho.state == ho.OFF
-# VTB _blend_target with _steer_handover active: h=0 inertia untouched, h=1 keeps >= 55%, h=2 tapers to 0
+
+# 8) VTB _blend_target with _steer_handover active + CURVE_ASSIST disabled below 8 m/s
 vtb_cc = NS(_vtb=True, _steer_handover=ho)
 vtb_cs = NS(hands_on_level=0, physical_steer_torque=-2.65, out=NS(steeringAngleDeg=80.0))
 assert controller._blend_target(vtb_cc, vtb_cs, 150.0) == 150.0
@@ -264,6 +292,8 @@ vtb_cs.hands_on_level, vtb_cs.physical_steer_torque = 1, -2.5
 assert abs(controller._blend_target(vtb_cc, vtb_cs, 150.0) - (80.0 + 70.0 * 0.55)) < 1e-6
 vtb_cs.hands_on_level, vtb_cs.physical_steer_torque = 2, -1.8
 assert abs(controller._blend_target(vtb_cc, vtb_cs, 150.0) - 80.0) < 1e-6
-print('Model S _SteerHandover + VTB inertia-immune co-op steering passed')
+assert controller._lane_positioned_target_angle(vtb_cc, 120.0, 100.0, 6.0) == 120.0
+print('Model S P6g9YHK6/dev _SteerHandover (WheelSwing, LineFollow, SOFT, RETURN_LEAD) + VTB inertia-immune co-op steering passed')
+
 
 

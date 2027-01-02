@@ -2658,44 +2658,56 @@ index 144fb23..9caa608 100644
  void safety_tick(void) {
    safety_ts = microsecond_timer_get();
 diff --git a/openpilot/selfdrive/controls/lib/accel_boost.py b/openpilot/selfdrive/controls/lib/accel_boost.py
-index 4782dc8..e63e81c 100644
+index 4782dc8..3ab1d47 100644
 --- a/openpilot/selfdrive/controls/lib/accel_boost.py
 +++ b/openpilot/selfdrive/controls/lib/accel_boost.py
-@@ -38,4 +38,31 @@ class AccelBoost:
+@@ -38,4 +38,43 @@ class AccelBoost:
      self.bias_filter.update(bias * gate)  # come back slowly once it clears
  
      gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
 -    return output_a_target_e2e + gas_boost + self.bias_filter.x
 +    boosted = output_a_target_e2e + gas_boost + self.bias_filter.x
 +
-+    # xnor: Gentle stalk follow-distance nudge behind a steady moving lead on a straight road.
-+    # Never bypass e2e with ACCEL_MAX, never override UI personality, and never nudge when
-+    # approaching a curve, slower lead, stop, or any e2e braking (< -0.25 m/s^2).
++    # xnor: Clear-road cruise nudge + gentle stalk follow-distance nudge on straight roads.
++    # Cures UK narrow-road E2E hovering 3-5 mph under set speed while leaving all lead,
++    # curve, red-light, and active E2E braking untouched.
 +    cs = sm['carState']
-+    follow_s = int(getattr(cs, 'followDistanceS', 255))
-+    if 0 <= follow_s <= 3 and curve_offset == 0.0 and -0.25 <= output_a_target_e2e <= 0.25:
-+      has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
-+      lead = sm['radarState'].leadOne if has_radar else None
-+      model = sm['modelV2']
-+      e2e_stop = bool(model.action.shouldStop)
-+      if (lead is not None and bool(lead.present) and not e2e_stop and
-+          float(lead.vLead) > 5.0 and float(lead.vLead) >= float(cs.vEgo) - 1.5):
-+        t_follow = 0.7 + float(follow_s) * 0.2
-+        desired_d = float(cs.vEgo) * t_follow + 6.0
-+        d_rel = float(lead.dRel)
-+        if desired_d + 2.0 < d_rel < float(cs.vEgo) * 2.5 + 15.0:
-+          # Suppress nudge if any curve (> 1.2 m/s^2 lateral accel) appears in the next 5 s
-+          curve_ahead = any(
-+            t < 5.0 and abs(v * yr) >= 1.2
-+            for t, v, yr in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False)
-+          )
-+          if not curve_ahead:
++    model = sm['modelV2']
++    e2e_stop = bool(model.action.shouldStop)
++    has_radar = ('radarState' in sm.services) if hasattr(sm, 'services') else ('radarState' in sm)
++    lead = sm['radarState'].leadOne if has_radar else None
++    v_ego = float(cs.vEgo)
++
++    if curve_offset == 0.0 and not e2e_stop:
++      curve_ahead = any(
++        t < 5.0 and abs(v * yr) >= 1.0
++        for t, v, yr in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False)
++      )
++      if not curve_ahead:
++        # 1) Clear-road cruise nudge: no close lead, e2e merely hovering (-0.12..0.5 m/s^2) below vCruise
++        v_cruise_kph = float(getattr(cs, 'vCruise', 0.0) or 0.0)
++        lead_close = bool(lead is not None and bool(lead.present) and float(lead.dRel) < max(45.0, v_ego * 3.0))
++        if (0.0 < v_cruise_kph < 250.0) and (not lead_close) and (-0.12 <= output_a_target_e2e <= 0.5):
++          speed_deficit = (v_cruise_kph / 3.6) - v_ego
++          if speed_deficit > 0.4:
++            clear_floor = float(np.interp(speed_deficit, [0.4, 2.5], [0.22, 0.55]))
++            return max(boosted, clear_floor)
++
++        # 2) Gentle stalk follow-distance nudge behind a steady moving lead on a straight road
++        follow_s = int(getattr(cs, 'followDistanceS', 255))
++        if (0 <= follow_s <= 3 and -0.25 <= output_a_target_e2e <= 0.25 and
++            lead is not None and bool(lead.present) and
++            float(lead.vLead) > 5.0 and float(lead.vLead) >= v_ego - 1.5):
++          t_follow = 0.7 + float(follow_s) * 0.2
++          desired_d = v_ego * t_follow + 6.0
++          d_rel = float(lead.dRel)
++          if desired_d + 2.0 < d_rel < v_ego * 2.5 + 15.0:
 +            gap_nudge = float(np.interp(follow_s, [0, 3], [0.25, 0.08]))
 +            return boosted + gap_nudge
 +
 +    return boosted
 diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
-index c350cff..03254a8 100644
+index c350cff..e6d2878 100644
 --- a/openpilot/selfdrive/controls/lib/drive_helpers.py
 +++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
 @@ -10,7 +10,8 @@ MIN_STABLE_DELAY = 0.3
@@ -2708,7 +2720,7 @@ index c350cff..03254a8 100644
  
  
  def should_stop(v_ego: float, a_target: float) -> bool:
-@@ -24,20 +25,50 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
+@@ -24,20 +25,53 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
    alpha = 1 - np.exp(-dt/tau) if tau > 0 else 1
    return alpha * val + (1 - alpha) * prev_val
  
@@ -2725,10 +2737,13 @@ index c350cff..03254a8 100644
 -                          prev_curvature - max_curvature_rate * DT_CTRL,
 -                          prev_curvature + max_curvature_rate * DT_CTRL)
 +  low_speed_t = float(np.interp(v_ego, [10.0, 18.0], [1.0, 0.0]))
-+  # xnor: continuous ~1-model-frame (55-80 ms) 20Hz->100Hz interpolation below 12 m/s
-+  # eliminates discrete 20 Hz staircase jolts without introducing phase-lag oscillation.
++  # xnor: asymmetric 20Hz->100Hz interpolation below 12 m/s: smooth on turn-in,
++  # fast/unlagged on unwind so sharp low-speed turns don't overshoot toward the kerb.
++  unwinding = (abs(new_curvature) < abs(prev_curvature)) or ((new_curvature * prev_curvature) < 0.0)
 +  if v_ego < 12.0:
-+    low_speed_tau = float(np.interp(v_ego, [2.0, 8.0, 12.0], [0.08, 0.055, 0.0]))
++    low_speed_tau = float(np.interp(v_ego, [2.0, 8.0, 12.0], [0.06, 0.04, 0.0]))
++    if unwinding:
++      low_speed_tau *= 0.35
 +    if low_speed_tau > 0.0:
 +      new_curvature = smooth_value(new_curvature, prev_curvature, low_speed_tau, dt=DT_CTRL)
 +  lat_jerk_limit = MAX_LATERAL_JERK + 2.0 * low_speed_t
@@ -2741,8 +2756,8 @@ index c350cff..03254a8 100644
 +    if abs(prev_curvature - _xnor_prev_curv_out) > 1e-5:
 +      _xnor_prev_curv_rate = 0.0
 +    raw_rate = float(np.clip((new_curvature - prev_curvature) / DT_CTRL, -max_curvature_rate, max_curvature_rate))
-+    # Limit steering wheel angular acceleration (~0.8 deg/frame^2) so turn-in/out glides smoothly like a human hand
-+    max_curv_accel = 0.016
++    # Smooth turn-in (~0.9 deg/frame^2) with 3x faster unwind release so the wheel straightens out cleanly at apex
++    max_curv_accel = 0.055 if unwinding else 0.018
 +    smooth_rate = float(np.clip(raw_rate, _xnor_prev_curv_rate - max_curv_accel, _xnor_prev_curv_rate + max_curv_accel))
 +    new_curvature = prev_curvature + smooth_rate * DT_CTRL
 +  else:
