@@ -295,5 +295,21 @@ assert abs(controller._blend_target(vtb_cc, vtb_cs, 150.0) - 80.0) < 1e-6
 assert controller._lane_positioned_target_angle(vtb_cc, 120.0, 100.0, 6.0) == 120.0
 print('Model S P6g9YHK6/dev _SteerHandover (WheelSwing, LineFollow, SOFT, RETURN_LEAD) + VTB inertia-immune co-op steering passed')
 
+# 9) EASING wrong-side pullback clamp (_ease_apply_angle): never pull back into a bend or exceed VM bounds
+assert controller._ease_apply_angle(115.0, 107.0, 102.0, 109.0, 0.05) == 109.0  # 00000646--8 unwind pullback
+assert controller._ease_apply_angle(72.5, 80.5, 86.1, 79.1, 0.05) == 79.1      # 00000646--8 turn-in fight
+assert controller._ease_apply_angle(120.0, 112.0, 102.0, 109.0, 0.05) == 112.0 # bounded by vm_apply
+assert controller._ease_apply_angle(65.0, 73.0, 86.1, 79.1, 0.05) == 73.0      # bounded by vm_apply
+assert math.isclose(controller._ease_apply_angle(109.0, 107.0, 102.0, 109.0, 0.05), 108.9, abs_tol=1e-9)
+assert controller._ease_apply_angle(115.0, 107.0, 102.0, 109.0, 1.0) == 107.0
+for last in (-120.0, -50.0, 0.0, 50.0, 120.0):
+  for vm in (last - 8.0, last - 2.0, last, last + 2.0, last + 8.0):
+    for meas in (last - 10.0, last - 4.0, last, last + 4.0, last + 10.0):
+      for des in (meas - 15.0, meas, meas + 15.0):
+        for share in (0.05, 0.25, 0.75, 1.0):
+          out = controller._ease_apply_angle(last, vm, des, meas, share)
+          assert min(last, vm) - 1e-9 <= out <= max(last, vm) + 1e-9, (last, vm, des, meas, share, out)
+print('EASING wrong-side pullback clamp and VM/Panda bound preservation passed')
+
 
 

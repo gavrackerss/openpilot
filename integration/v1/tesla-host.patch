@@ -26,7 +26,7 @@
    doorOpen @24 :Bool;           # ideally includes all doors
 --- a/opendbc_repo/opendbc/car/tesla/carcontroller.py
 +++ b/opendbc_repo/opendbc/car/tesla/carcontroller.py
-@@ -1,81 +1,2304 @@
+@@ -1,81 +1,2322 @@
 +# /data/openpilot/opendbc/car/tesla/carcontroller.py
 +"""Tesla CarController (xnor C3)
 +
@@ -72,11 +72,11 @@
 +
  from opendbc.can import CANPacker
 -from opendbc.car import Bus
+-from opendbc.car.lateral import apply_steer_angle_limits_vm
 +from opendbc.car import Bus, structs
 +from opendbc.car.common.conversions import Conversions as CV
-+from opendbc.car.interfaces import CarControllerBase
- from opendbc.car.lateral import apply_steer_angle_limits_vm
--from opendbc.car.interfaces import CarControllerBase
+ from opendbc.car.interfaces import CarControllerBase
++from opendbc.car.lateral import apply_steer_angle_limits_vm
 +
  from opendbc.car.tesla.teslacan import TeslaCAN
 -from opendbc.car.tesla.teslacan_legacy import TeslaCANRaven
@@ -444,9 +444,6 @@
 -    self.apply_angle_last = 0
 -    self.packer = CANPacker(dbc_names[Bus.party])
 -    self.tesla_can = TeslaCAN(CP, self.packer)
--
--    # Vehicle model used for lateral limiting
--    self.VM = VehicleModel(get_safety_CP())
 +  def __new__(cls, dbc_names, CP, VM=None):
 +    # Preserve native XNOR 1.0 non-legacy vehicle actuation without regressions.
 +    if cls is CarController and (CP.carFingerprint not in LEGACY_CARS or CP.carFingerprint == CAR.TESLA_MODEL_S_HW3):
@@ -593,7 +590,9 @@
 +    self._automated_cruise_action_time_ms = 0
 +    self._prev_cruise_buttons = BTN_IDLE
 +
-+
+ 
+-    # Vehicle model used for lateral limiting
+-    self.VM = VehicleModel(get_safety_CP())
 +    self._stw_seed = None
 +    self._stw_seed_bus = int(CANBUS.party)
 +    self._stw_last_send_frame = -100000
@@ -1229,6 +1228,19 @@
 +      return measured + delta * scale
 +    return measured + delta * max(0., 1. - abs(torque) / STEER_THRESHOLD)
 +
++  @staticmethod
++  def _ease_apply_angle(last_angle: float, vm_apply: float, desired_angle: float, measured_deg: float, rate_share: float) -> float:
++    if rate_share >= 1.0:
++      return float(vm_apply)
++    eased = float(last_angle) + (float(vm_apply) - float(last_angle)) * float(rate_share)
++    # Never let a slow ease-in rate lag on the wrong side of the measured wheel
++    # (e.g. pulling back into a bend while caster unwinds the wheel toward desired_angle).
++    if desired_angle < measured_deg and eased > measured_deg:
++      return min(eased, max(float(vm_apply), float(measured_deg)))
++    if desired_angle > measured_deg and eased < measured_deg:
++      return max(eased, min(float(vm_apply), float(measured_deg)))
++    return eased
++
 +  def _lane_positioned_target_angle(self, desired_angle_deg: float, current_angle_deg: float, v_ego: float) -> float:
 +    desired_angle_deg = float(desired_angle_deg)
 +    current_angle_deg = float(current_angle_deg)
@@ -1686,7 +1698,6 @@
 -    # When enabling in a tight curve, we wait until user reduces steering force to start steering.
 -    # Canceling is done on rising edge and is handled generically with CC.cruiseControl.cancel
 -    lat_active = CC.latActive and CS.hands_on_level < 3
--
 +    # 0.11.1 CarInterface.post_update parity: HSO owns the timed human-control
 +    # numb window. 0.11.2 removed post_update from the interface lifecycle, so
 +    # run the unchanged HSO state machine here where CC.latActive and actuators
@@ -1899,7 +1910,7 @@
 +    # Tesla's native hands-on supervision lifecycle).
 +    hybrid_carrier_overlay = bool(hybrid_native_ap)
 +    native_ap_lateral_active = bool(getattr(cs_out, "stockLkas", False)) if cs_out is not None else False
-+
+ 
 +    # V211: genuine native 0x488 ownership and OP's independent lane-change
 +    # request are mutually exclusive. Tesla state 4 does not grant OP actuator
 +    # authority; OP can run on the genuine idle carrier only after native LKAS
@@ -2162,12 +2173,7 @@
 -      if isinstance(self.tesla_can, TeslaCANRaven):
 -        cntr = (self.frame // 2) % 16
 -        can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
-+      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
-+          native_alc_owns_steer or native_alc_handback or blocked_alc or
-+          (int(self.frame) < int(self._steer_warmup_until_frame)) or
-+          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
-+        apply_angle = float(CS.out.steeringAngleDeg)
-       else:
+-      else:
 -        can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
 -
 -    if self.frame % 10 == 0 and self.CP.carFingerprint not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1, ):
@@ -2187,28 +2193,37 @@
 -      if CC.cruiseControl.cancel:
 -        cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
 -        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
--
--    # TODO: HUD control
++      if (restart or (hybrid_native_ap and not hybrid_owned) or (not lat_active) or human_control_blocks_lateral or steer_inhibit or
++          native_alc_owns_steer or native_alc_handback or blocked_alc or
++          (int(self.frame) < int(self._steer_warmup_until_frame)) or
++          (hybrid_native_ap and int(self.frame) < int(self._hybrid_drop_warmup_until_frame))):
++        apply_angle = float(CS.out.steeringAngleDeg)
++      else:
 +        desired_angle = self._lane_positioned_target_angle(
 +          float(actuators.steeringAngleDeg),
 +          float(CS.out.steeringAngleDeg),
 +          float(getattr(CS.out, "vEgoRaw", CS.out.vEgo)),
 +        )
++        measured_deg = float(CS.out.steeringAngleDeg)
 +        if self._steer_handover is not None and self._steer_handover.lead is not None:
 +          lead = float(self._steer_handover.lead)
-+          measured_deg = float(CS.out.steeringAngleDeg)
 +          desired_angle = measured_deg + float(np.clip(desired_angle - measured_deg, -lead, lead))
-+        apply_angle = float(apply_steer_angle_limits_vm(
++        vm_apply = float(apply_steer_angle_limits_vm(
 +          self._blend_target(CS, float(desired_angle)),
 +          float(self.apply_angle_last),
 +          float(getattr(CS.out, "vEgoRaw", CS.out.vEgo)),
-+          float(CS.out.steeringAngleDeg),
++          measured_deg,
 +          lat_active,
 +          CarControllerParams,
 +          self.VM,
 +        ))
-+        if handover_rate_share < 1.0:
-+          apply_angle = float(self.apply_angle_last) + (apply_angle - float(self.apply_angle_last)) * float(handover_rate_share)
++        apply_angle = self._ease_apply_angle(
++          float(self.apply_angle_last),
++          vm_apply,
++          float(desired_angle),
++          measured_deg,
++          float(handover_rate_share),
++        )
 +
 +      self.apply_angle_last = float(apply_angle)
 +
@@ -2375,7 +2390,8 @@
 +    # V229 Unity-style stop-and-go DAS_control templates (both pandas).
 +    if self._v229_stopgo_selected and self.CP.openpilotLongitudinalControl:
 +      self._v229_stopgo_long(CC, CS, can_sends)
-+
+ 
+-    # TODO: HUD control
      new_actuators = actuators.as_builder()
 -    new_actuators.steeringAngleDeg = self.apply_angle_last
 +    new_actuators.steeringAngleDeg = float(self.apply_angle_last)
@@ -4725,7 +4741,85 @@
  from numbers import Number
  
  from openpilot.cereal import log
-@@ -51,6 +52,14 @@
+@@ -29,6 +30,77 @@
+ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
+ 
+ 
++def _xnor_inside_apex_guard(curv: float, v_ego: float, model_v2, wheelbase: float = 2.96) -> float:
++  """Soften low-speed inside-corner cutting when close to the inside lane/kerb with spare outside room.
++
++  Never reverses steering direction, never pushes toward a tight outside boundary (oncoming lane / far kerb),
++  and fades smoothly to zero above 12->16 m/s (27->36 mph) and during lane changes.
++  """
++  if not (math.isfinite(curv) and math.isfinite(v_ego)):
++    return curv
++  abs_c = abs(curv)
++  if abs_c <= 0.008 or v_ego < 1.5 or v_ego >= 16.0:
++    return curv
++  try:
++    if model_v2.meta.laneChangeState != LaneChangeState.off:
++      return curv
++    lanes = model_v2.laneLines
++    probs = model_v2.laneLineProbs
++    edges = model_v2.roadEdges
++    edge_stds = model_v2.roadEdgeStds
++    if len(lanes) < 3 or len(probs) < 3 or len(edges) < 2 or len(edge_stds) < 2:
++      return curv
++
++    # ModelV2 convention: curv < 0 turns LEFT (inside = left, y < 0); curv > 0 turns RIGHT (inside = right, y > 0)
++    turn_left = curv < 0.0
++    in_lane_idx, out_lane_idx = (1, 2) if turn_left else (2, 1)
++    in_edge_idx, out_edge_idx = (0, 1) if turn_left else (1, 0)
++    in_sign = -1.0 if turn_left else 1.0
++    out_sign = -in_sign
++
++    inside_candidates = []
++    if float(probs[in_lane_idx]) >= 0.35 and len(lanes[in_lane_idx].y) > 0:
++      d = in_sign * float(lanes[in_lane_idx].y[0])
++      if math.isfinite(d):
++        inside_candidates.append(d)
++    if float(edge_stds[in_edge_idx]) <= 1.5 and len(edges[in_edge_idx].y) > 0:
++      d = in_sign * float(edges[in_edge_idx].y[0])
++      if math.isfinite(d):
++        inside_candidates.append(d)
++    if not inside_candidates:
++      return curv
++    inside_dist = min(inside_candidates)
++
++    outside_candidates = []
++    if float(probs[out_lane_idx]) >= 0.35 and len(lanes[out_lane_idx].y) > 0:
++      d = out_sign * float(lanes[out_lane_idx].y[0])
++      if math.isfinite(d):
++        outside_candidates.append(d)
++    if float(edge_stds[out_edge_idx]) <= 1.5 and len(edges[out_edge_idx].y) > 0:
++      d = out_sign * float(edges[out_edge_idx].y[0])
++      if math.isfinite(d):
++        outside_candidates.append(d)
++    if not outside_candidates:
++      return curv
++    outside_dist = min(outside_candidates)
++  except Exception:
++    return curv
++
++  # Model S half-width ~0.98 m + 0.22 m margin + rear-axle off-tracking (0.5 * L^2 * |curv|, up to 0.25 m)
++  target_inside = 1.20 + min(0.25, 0.5 * (wheelbase ** 2) * abs_c)
++  if inside_dist >= target_inside or outside_dist <= 1.55:
++    return curv
++
++  intrusion = max(0.0, min(1.0, (target_inside - inside_dist) / 0.55))
++  outside_room = max(0.0, min(1.0, (outside_dist - 1.55) / 0.65))
++  curv_weight = max(0.0, min(1.0, (abs_c - 0.008) / 0.010))
++  speed_weight = 1.0 if v_ego <= 12.0 else max(0.0, min(1.0, (16.0 - v_ego) / 4.0))
++
++  # Attenuate inward curvature by up to 45% (scale >= 0.55), never reversing direction
++  scale = 1.0 - 0.45 * intrusion * outside_room * curv_weight * speed_weight
++  return curv * scale
++
++
+ class Controls:
+   def __init__(self) -> None:
+     self.params = Params()
+@@ -51,6 +123,14 @@
      self.calibrated_pose: Pose | None = None
  
      self.LoC = LongControl(self.CP)
@@ -4740,7 +4834,7 @@
      self.VM = VehicleModel(self.CP)
      self.LaC: LatControl
      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-@@ -99,7 +108,95 @@
+@@ -99,7 +179,95 @@
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
@@ -4837,6 +4931,15 @@
  
      actuators = CC.actuators
      actuators.longControlState = self.LoC.long_control_state
+@@ -124,6 +292,8 @@
+       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
+     else:
+       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
++    if CC.latActive and self.CP.brand == 'tesla':
++      new_desired_curvature = _xnor_inside_apex_guard(new_desired_curvature, CS.vEgo, model_v2, self.CP.wheelbase)
+     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+ 
 --- a/openpilot/selfdrive/controls/lib/desire_helper.py
 +++ b/openpilot/selfdrive/controls/lib/desire_helper.py
 @@ -1,5 +1,8 @@
